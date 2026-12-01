@@ -117,6 +117,7 @@ import { CollaborationIndex } from "./collaboration/CollaborationIndex";
 import { EdgeHoverTip } from "./collaboration/EdgeHoverTip";
 import { CollaborationToolbar } from "./collaboration/CollaborationToolbar";
 import { EventStampProvider } from "./collaboration/EventStamp";
+import { PageActiveProvider, usePageActiveStore } from "./collaboration/pageActivity";
 import { FlowMatrix } from "./collaboration/FlowMatrix";
 import { TIMELINE_RULER_ID, type RulerFlowNode } from "./collaboration/TimelineRuler";
 import { coordinatorStatus, knowledgeLabel, RELATION_KINDS, relationLabel, roleLabel, statusLabel, type AgentDisplay } from "./collaboration/collaborationPresentation";
@@ -246,10 +247,16 @@ function useSignedList<T>(candidates: Signed<T>[]): T[] {
 
 function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, onOpenWorker, onSpawnWorker, onOpenFact, onOpenPoc, focusAgent, focusKnowledge }: CanvasProps) {
   const t = useT();
+  const pageVisible = usePageActiveStore();
+  const [shellOnScreen, setShellOnScreen] = useState(true);
+  const pageActive = pageVisible && shellOnScreen;
   const restored = useRef(loadCollabView(deck.runId)).current;
-  const model = useMemo(() => buildAgentCollaborationModel(deck, "all"), [deck]);
+  const settledDeck = useRef(deck);
+  useEffect(() => { if (pageActive) settledDeck.current = deck; }, [deck, pageActive]);
+  const shownDeck = pageActive ? deck : settledDeck.current;
+  const model = useMemo(() => buildAgentCollaborationModel(shownDeck, "all"), [shownDeck]);
   const canvasMode = canvasModeOf(deck);
-  const { asOf, canReplay, marks, onScrub, onTogglePlay, playing, projectionTime, replaying, truncated, view } = useCollaborationReplay(deck, model);
+  const { asOf, canReplay, marks, onScrub, onTogglePlay, playing, projectionTime, replaying, truncated, view } = useCollaborationReplay(shownDeck, model, pageActive);
   const [scope, setScope] = useState<CollaborationScope>(() => readCollabUrlState().scope);
   const [query, setQuery] = useState(restored.session.query);
   const deferredQuery = useDeferredValue(query);
@@ -315,6 +322,15 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
   const [layoutVersion, setLayoutVersion] = useState(restored.memory.layoutVersion);
   const canvasRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = shellRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      setShellOnScreen(entries.some((entry) => entry.isIntersecting));
+    }, { threshold: 0 });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const inspectorRef = useRef<HTMLElement>(null);
   const lastFocusAgentNonce = useRef<number | null>(null);
   const lastFocusKnowledgeNonce = useRef<number | null>(null);
@@ -327,7 +343,7 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
   const storeApi = useStoreApi();
   const followNewRef = useRef(followNew);
   followNewRef.current = followNew;
-  const now = useTicker(COARSE_TICKER, running || recentOnly);
+  const now = useTicker(COARSE_TICKER, (running || recentOnly) && pageActive);
 
   const filterNow = onlyAnomalies || recentOnly ? now : 0;
   const visibleAgents = useMemo(() => model.allAgents.filter((agent) => {
@@ -1398,9 +1414,10 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
 
   return (
     <EventStampProvider live={running} finished={deck.finished} origin={deck.startedAt}>
+    <PageActiveProvider active={pageActive}>
     <CollaborationActionsProvider value={collabActions}>
     <HighlightQueryContext.Provider value={q}>
-    <div ref={shellRef} className={shellClass} style={shellStyle} onKeyDownCapture={onShellKeyDown}>
+    <div ref={shellRef} className={shellClass} style={shellStyle} data-paused={pageActive ? undefined : "true"} onKeyDownCapture={onShellKeyDown}>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{liveStatus}</div>
       <CollaborationToolbar
         runId={deck.runId}
@@ -1781,6 +1798,7 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
     </div>
     </HighlightQueryContext.Provider>
     </CollaborationActionsProvider>
+    </PageActiveProvider>
     </EventStampProvider>
   );
 }

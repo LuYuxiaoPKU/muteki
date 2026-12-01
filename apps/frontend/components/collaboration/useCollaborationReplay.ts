@@ -13,7 +13,7 @@ import {
 } from "@/lib/agentCollaborationReplay";
 import type { DeckState } from "@/lib/events";
 
-export function useCollaborationReplay(deck: DeckState, model: AgentCollaborationModel) {
+export function useCollaborationReplay(deck: DeckState, model: AgentCollaborationModel, active = true) {
   const startedAt = deck.startedAt;
   const finishedAt = deck.finishedAt;
   const span = useMemo(() => replayBounds({ startedAt, finishedAt }), [finishedAt, startedAt]);
@@ -30,7 +30,7 @@ export function useCollaborationReplay(deck: DeckState, model: AgentCollaboratio
   }, [deck.runId, span.end]);
 
   useEffect(() => {
-    if (!playing || !canReplay) return;
+    if (!playing || !canReplay || !active) return;
     let raf = 0;
     let last = performance.now();
     let current = asOfRef.current;
@@ -53,7 +53,7 @@ export function useCollaborationReplay(deck: DeckState, model: AgentCollaboratio
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [canReplay, playing, span.end, span.start]);
+  }, [active, canReplay, playing, span.end, span.start]);
 
   const replaying = canReplay && asOf < span.end;
   const boundaries = useMemo(() => canReplay ? replayProjectionBoundaries(model) : [], [canReplay, model]);

@@ -5,6 +5,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { formatRelativeTime, formatRunOffset, toEpochMs } from "@/lib/format";
 import { useLang, useT } from "@/lib/i18n";
 import { SECOND_TICKER, useTicker } from "@/lib/ticker";
+import { usePageActive } from "./pageActivity";
 
 type StampMode = { live: boolean; finished: boolean; origin: number };
 
@@ -33,7 +34,8 @@ export function EventStamp({ ts }: { ts?: number | null }) {
   const { lang } = useLang();
   const { live, finished, origin } = useContext(StampModeContext);
   const ms = toEpochMs(ts);
-  const tick = useTicker(SECOND_TICKER, live && ms > 0);
+  const pageActive = usePageActive();
+  const tick = useTicker(SECOND_TICKER, live && ms > 0 && pageActive);
   if (!ms) return "—";
   const text = finished && origin
     ? formatRunOffset(ms, origin, lang)

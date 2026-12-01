@@ -1,0 +1,43 @@
+"use client";
+
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
+
+import { isDesktopRemote, isDesktopWorkspaceActive, subscribeDesktopWorkspaceActive } from "@/lib/desktopEnvironment";
+
+// Foreground signal for expensive canvases: a page that is hidden, in a
+// background window or behind another desktop workspace keeps its tree mounted,
+// so renderers must stop their tickers and animations explicitly instead of
+// trusting the browser to throttle them.
+function subscribe(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const windowEvents = ["focus", "blur", "pageshow", "pagehide"] as const;
+  for (const event of windowEvents) window.addEventListener(event, listener);
+  document.addEventListener("visibilitychange", listener);
+  const offWorkspace = subscribeDesktopWorkspaceActive(listener);
+  return () => {
+    for (const event of windowEvents) window.removeEventListener(event, listener);
+    document.removeEventListener("visibilitychange", listener);
+    offWorkspace();
+  };
+}
+
+function snapshot(): boolean {
+  if (typeof document === "undefined") return true;
+  if (document.visibilityState !== "visible") return false;
+  if (isDesktopRemote() && !isDesktopWorkspaceActive()) return false;
+  return document.hasFocus();
+}
+
+export function usePageActiveStore(): boolean {
+  return useSyncExternalStore(subscribe, snapshot, () => true);
+}
+
+const PageActiveContext = createContext(true);
+
+export function PageActiveProvider({ active, children }: { active: boolean; children: ReactNode }) {
+  return <PageActiveContext.Provider value={active}>{children}</PageActiveContext.Provider>;
+}
+
+export function usePageActive(): boolean {
+  return useContext(PageActiveContext);
+}

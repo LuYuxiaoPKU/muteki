@@ -1,9 +1,15 @@
 export const DESKTOP_APPEARANCE_KEY = "muteki.desktop.appearanceOverride";
 let workspaceActive = typeof navigator === "undefined" || !/\bMutekiWarmup\/1\b/.test(navigator.userAgent);
+const workspaceListeners = new Set<() => void>();
 export function isDesktopWorkspaceActive(): boolean { return workspaceActive; }
+export function subscribeDesktopWorkspaceActive(listener: () => void): () => void {
+  workspaceListeners.add(listener);
+  return () => { workspaceListeners.delete(listener); };
+}
 export function setDesktopWorkspaceActive(active: boolean): void {
   const changed = workspaceActive !== active;
   workspaceActive = active;
+  if (changed) for (const listener of workspaceListeners) listener();
   if (changed && active) window.dispatchEvent(new Event("muteki:workspace-activated"));
 }
 export function isDesktopRemote(): boolean {

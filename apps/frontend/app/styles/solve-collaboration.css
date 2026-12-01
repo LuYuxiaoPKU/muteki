@@ -1860,3 +1860,10 @@ html[data-motion="reduce"] .collab-canvas .react-flow__edge.animated.relation-lo
 @container runtimepanel (max-width: 1100px) {
   .collab-sidebar-resizer { display: none; }
 }
+
+/* Backgrounded canvas: freeze pulse/spin animations while the page is hidden or unfocused. */
+.collab-shell[data-paused="true"] *,
+.collab-shell[data-paused="true"] *::before,
+.collab-shell[data-paused="true"] *::after {
+  animation-play-state: paused !important;
+}

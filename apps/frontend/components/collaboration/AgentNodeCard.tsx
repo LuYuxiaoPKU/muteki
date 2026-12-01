@@ -31,6 +31,7 @@ import type { RunCanvasMode } from "@/lib/swarmProjection";
 import { highlight, HighlightQueryContext } from "@/lib/textHighlight";
 
 import { useCollaborationActions } from "./CollaborationActions";
+import { usePageActive } from "./pageActivity";
 import { AgentSparkline } from "./AgentSparkline";
 import { knowledgeIcon, knowledgeLabel } from "./collaborationPresentation";
 import { TimelineRuler } from "./TimelineRuler";
@@ -175,7 +176,8 @@ export type GroupFlowNode = Node<GroupNodeData>;
 
 function ElapsedTime({ start, end, live }: { start: number; end: number; live: boolean }) {
   const t = useT();
-  const tick = useTicker(SECOND_TICKER, live && !end);
+  const pageActive = usePageActive();
+  const tick = useTicker(SECOND_TICKER, live && !end && pageActive);
   if (!start) return null;
   const stop = end || (live ? tick : Date.now());
   const elapsedMs = Math.max(0, stop - start);
@@ -302,7 +304,8 @@ export function AgentNodeCard({ data }: NodeProps<AgentFlowNode>) {
   const compact = useStore(selectCompact);
   const recent = useRecentFlag(cardRef, data.lastProgressAt);
   const quiet = data.online && (data.statusKind === "thinking" || data.statusKind === "waiting");
-  const now = useTicker(COARSE_TICKER, quiet);
+  const pageActive = usePageActive();
+  const now = useTicker(COARSE_TICKER, quiet && pageActive);
   const recency = quiet ? recencyOf(data, now) : undefined;
   const idle = !!recency?.idle;
   const stateKind = idle ? "idle" : data.statusKind;
