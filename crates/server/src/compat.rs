@@ -915,22 +915,26 @@ pub(crate) async fn usage(
         "workspace_kind",
         "generation",
     ];
-    let mut rows = crate::usage_history::rows(&state.store, "muteki").map_err(internal)?;
-    rows.retain(|r| {
-        let at = r.get("at").and_then(Value::as_f64).unwrap_or(0.0);
-        at >= start
-            && end.is_none_or(|e| at <= e)
-            && filters.iter().all(|key| {
-                query.get(*key).is_none_or(|v| {
-                    r.get(*key).is_some_and(|x| {
-                        x.as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| x.to_string())
-                            == *v
+    let ledger = crate::usage_history::cached_rows(&state.store, "muteki").map_err(internal)?;
+    let mut rows: Vec<Value> = ledger
+        .iter()
+        .filter(|r| {
+            let at = r.get("at").and_then(Value::as_f64).unwrap_or(0.0);
+            at >= start
+                && end.is_none_or(|e| at <= e)
+                && filters.iter().all(|key| {
+                    query.get(*key).is_none_or(|v| {
+                        r.get(*key).is_some_and(|x| {
+                            x.as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| x.to_string())
+                                == *v
+                        })
                     })
                 })
-            })
-    });
+        })
+        .cloned()
+        .collect();
     crate::pricing_read::ensure(&state.store, false).await.map_err(internal)?;
     crate::usage_history::price_rows(&state.store, &mut rows).map_err(internal)?;
     rows.sort_by(|a, b| {
@@ -948,6 +952,7 @@ pub(crate) async fn usage(
         "engine",
         "workspace_kind",
         "worker_id",
+        "billing_scope",
     ] {
         let mut buckets = std::collections::BTreeMap::<String, Vec<Value>>::new();
         for row in &rows {

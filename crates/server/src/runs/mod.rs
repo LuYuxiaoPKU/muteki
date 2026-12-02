@@ -1496,6 +1496,43 @@ pub fn emit_event(
     emit_event_with_metadata(state, run_id, solver_id, event_type, payload, None)
 }
 
+/// Parsed `runs` documents shared by hot read paths. Entries are keyed by the
+/// store identity and the runs-collection revision, so a run write is visible
+/// to the next read while repeated reads stop re-parsing the whole document.
+static RUN_DOC_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, u64, std::sync::Arc<Value>)>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn cached_run_doc(
+    state: &AppState,
+    run_id: &str,
+) -> rusqlite::Result<Option<std::sync::Arc<Value>>> {
+    let cell = RUN_DOC_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let epoch = state.store.epoch();
+    let revision = state.store.runs_revision()?;
+    if let Ok(entries) = cell.lock()
+        && let Some((cached_epoch, cached_revision, doc)) = entries.get(run_id)
+        && *cached_epoch == epoch
+        && *cached_revision == revision
+    {
+        return Ok(Some(doc.clone()));
+    }
+    let Some(doc) = state.store.get("runs", run_id)? else {
+        return Ok(None);
+    };
+    let doc = std::sync::Arc::new(doc);
+    if let Ok(mut entries) = cell.lock() {
+        if entries.len() >= 64 {
+            entries.retain(|_, (entry_epoch, entry_revision, _)| {
+                *entry_epoch == epoch && *entry_revision == revision
+            });
+        }
+        entries.insert(run_id.to_owned(), (epoch, revision, doc.clone()));
+    }
+    Ok(Some(doc))
+}
+
 pub fn emit_event_with_metadata(
     state: &AppState,
     run_id: &str,
@@ -1504,7 +1541,7 @@ pub fn emit_event_with_metadata(
     mut payload: Value,
     metadata: Option<&Value>,
 ) -> Value {
-    let Ok(Some(run_doc)) = state.store.get("runs", run_id) else {
+    let Ok(Some(run_doc)) = cached_run_doc(state, run_id) else {
         return json!({"event_type":event_type,"run_id":run_id,"persisted":false,"fenced":"run_unavailable"});
     };
     let handle = state.runs.handle(state, run_id);

@@ -11,7 +11,19 @@ export { usageAmountDetails } from "./runInspectorMetrics";
 export type RunUsageSnapshot = {
   totals: RunUsageTotals;
   buckets?: { solve: RunUsageTotals; auxiliary: RunUsageTotals };
-  groups?: { worker_id?: (RunUsageTotals & { name: string })[] };
+  groups?: {
+    worker_id?: (RunUsageTotals & { name: string })[];
+    billing_scope?: (RunUsageTotals & { name: string })[];
+  };
+};
+
+const emptyTotals: RunUsageTotals = {
+  records: 0,
+  total_tokens: null,
+  cost: null,
+  reported_cost: null,
+  estimated_cost: null,
+  unpriced: 0,
 };
 
 export function useRunUsageLedger(
@@ -35,14 +47,12 @@ export function useRunUsageLedger(
       try {
         const params = new URLSearchParams({ run_id: runId, limit: "1" });
         if (generation != null) params.set("generation", String(generation));
-        const [data, solve, auxiliary] = await Promise.all(["", "solve", "auxiliary"].map(async scope => {
-          const query = new URLSearchParams(params);
-          if (scope) query.set("billing_scope", scope);
-          const response = await apiFetch(`/api/usage?${query}`, { signal: controller.signal });
-          if (!response.ok) throw new Error("Usage ledger unavailable");
-          return await response.json() as RunUsageSnapshot;
-        }));
-        data.buckets = { solve: solve.totals, auxiliary: auxiliary.totals };
+        const response = await apiFetch(`/api/usage?${params}`, { signal: controller.signal });
+        if (!response.ok) throw new Error("Usage ledger unavailable");
+        const data = await response.json() as RunUsageSnapshot;
+        const scopes = data.groups?.billing_scope ?? [];
+        const scopeTotals = (name: string) => scopes.find(group => group.name === name) ?? emptyTotals;
+        data.buckets = { solve: scopeTotals("solve"), auxiliary: scopeTotals("auxiliary") };
         if (!controller.signal.aborted) setState({ key, data, error: false });
       } catch {
         if (!controller.signal.aborted) setState(current => ({ key, data: current.key === key ? current.data : null, error: true }));
@@ -51,7 +61,7 @@ export function useRunUsageLedger(
     void read();
     const timer = poll ? window.setInterval(() => {
       if (!document.hidden) void read();
-    }, 3000) : null;
+    }, 10000) : null;
     const onVisible = () => { if (!document.hidden) void read(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {

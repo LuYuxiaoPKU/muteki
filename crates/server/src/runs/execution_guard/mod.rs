@@ -48,7 +48,7 @@ pub(in crate::runs) fn worker_pause_budget(
     id: &str,
     worker: &str,
 ) -> (f64, bool) {
-    let Some(run) = state.store.get("runs", id).ok().flatten() else {
+    let Some(run) = super::cached_run_doc(state, id).ok().flatten() else {
         return (0.0, false);
     };
     if !protected(&run) {

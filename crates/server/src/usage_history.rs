@@ -9,6 +9,7 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex as StdMutex},
 };
 fn string<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -541,6 +542,27 @@ pub fn rows_for_runs(
     run_ids: &std::collections::HashSet<String>,
 ) -> rusqlite::Result<Vec<Value>> {
     rows_internal(store, "muteki", Some(run_ids))
+}
+
+/// Full-scope rows shared across the usage projections. Building them decodes
+/// every `usage`/`usage_history` document, so the result is cached until the
+/// store revision changes; callers filter the returned rows per request.
+static ROWS_CACHE: StdMutex<Option<(u64, u64, Arc<Vec<Value>>)>> = StdMutex::new(None);
+pub fn cached_rows(store: &Store, scope: &str) -> rusqlite::Result<Arc<Vec<Value>>> {
+    let epoch = store.epoch();
+    let revision = store.data_revision()?;
+    if let Ok(guard) = ROWS_CACHE.lock()
+        && let Some((cached_epoch, cached_revision, rows)) = guard.as_ref()
+        && *cached_epoch == epoch
+        && *cached_revision == revision
+    {
+        return Ok(rows.clone());
+    }
+    let rows = Arc::new(rows_internal(store, scope, None)?);
+    if let Ok(mut guard) = ROWS_CACHE.lock() {
+        *guard = Some((epoch, revision, rows.clone()));
+    }
+    Ok(rows)
 }
 
 fn rows_internal(

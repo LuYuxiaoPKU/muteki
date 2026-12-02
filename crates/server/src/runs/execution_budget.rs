@@ -32,7 +32,7 @@ pub(super) fn prepare(run:&Value,config:&Value)->Result<Value,String>{
     Ok(json!({"version":1,"deadline_utc":end.to_rfc3339(),"remaining_seconds":total,"conclude_seconds":conclude,"finalization_seconds":finalize,"suspended_seconds_at_start":super::control_freeze::suspended_seconds(run)}))
 }
 pub(super) fn remaining(state:&AppState,run_id:&str,phase:&str)->Result<Option<f64>,String>{
-    let run=state.store.get("runs",run_id).map_err(|e|e.to_string())?.ok_or("Execution Run not found")?;
+    let run=super::cached_run_doc(state,run_id).map_err(|e|e.to_string())?.ok_or("Execution Run not found")?;
     let record=&run["execution_budget"];if record.is_null(){return Ok(None);}
     for field in ["remaining_seconds","conclude_seconds","finalization_seconds"]{seconds(&record[field],field)?;}
     let end=deadline(record)?;let suspended=super::control_freeze::suspended_seconds(&run);let initial_suspended=record["suspended_seconds_at_start"].as_f64().unwrap_or(0.);

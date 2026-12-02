@@ -543,12 +543,10 @@ async fn apply_effect(
 }
 
 pub(super) fn worker_budget(state: &AppState, run_id: &str, worker: &str) -> (f64, bool) {
-    let run = state
-        .store
-        .get("runs", run_id)
+    let run = super::cached_run_doc(state, run_id)
         .ok()
         .flatten()
-        .unwrap_or(Value::Null);
+        .unwrap_or_else(|| std::sync::Arc::new(Value::Null));
     let frozen = run["freeze_control"]["workers"]
         .as_array()
         .into_iter()

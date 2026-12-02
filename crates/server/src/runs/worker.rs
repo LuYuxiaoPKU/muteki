@@ -1613,6 +1613,45 @@ pub fn drain_blackboard_ingress(
     }
 }
 
+/// Highest artifact sequence handed out per session `arts` directory. Seeded
+/// once from disk so a restarted server resumes above existing files instead of
+/// re-scanning the whole directory for every candidate id.
+static ARTIFACT_SEQUENCES: std::sync::OnceLock<Mutex<HashMap<PathBuf, u64>>> =
+    std::sync::OnceLock::new();
+
+fn artifact_sequence(dir: &Path) -> std::io::Result<u64> {
+    let mut highest = 0u64;
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|name| name.strip_prefix("art-")) else {
+            continue;
+        };
+        let digits = rest.split('.').next().unwrap_or("");
+        if let Ok(seq) = digits.parse::<u64>() {
+            highest = highest.max(seq);
+        }
+    }
+    Ok(highest)
+}
+
+fn reserve_artifact_sequence(dir: &Path, requested: u64) -> std::io::Result<u64> {
+    let sequences = ARTIFACT_SEQUENCES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut sequences = sequences
+        .lock()
+        .map_err(|_| std::io::Error::other("artifact sequence lock poisoned"))?;
+    let cached = match sequences.get(dir) {
+        Some(seq) => *seq,
+        None => {
+            let highest = artifact_sequence(dir)?;
+            sequences.insert(dir.to_path_buf(), highest);
+            highest
+        }
+    };
+    let candidate = requested.max(cached.saturating_add(1));
+    sequences.insert(dir.to_path_buf(), candidate);
+    Ok(candidate)
+}
+
 fn store_artifact(
     session_dir: &Path,
     seq: u64,
@@ -1626,20 +1665,9 @@ fn store_artifact(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&arts_dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let mut candidate = seq.max(1);
+    let mut candidate = reserve_artifact_sequence(&arts_dir, seq.max(1))?;
     loop {
         let art_id = format!("art-{candidate}");
-        if std::fs::read_dir(&arts_dir)?.flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(&format!("{art_id}."))
-        }) {
-            candidate = candidate
-                .checked_add(1)
-                .ok_or_else(|| std::io::Error::other("artifact id space exhausted"))?;
-            continue;
-        }
         let path = arts_dir.join(format!("{art_id}.json"));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -1667,9 +1695,10 @@ fn store_artifact(
                 return Ok(art_id);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                candidate = candidate
+                let next = candidate
                     .checked_add(1)
                     .ok_or_else(|| std::io::Error::other("artifact id space exhausted"))?;
+                candidate = reserve_artifact_sequence(&arts_dir, next)?;
             }
             Err(error) => return Err(error),
         }

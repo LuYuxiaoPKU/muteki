@@ -3,8 +3,16 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+/// Collections whose reads are cached per [`Store::data_revision`]. Each write
+/// below bumps the revision through the `data_revision_*` triggers.
+const REVISION_COLLECTIONS: &str = "'usage','usage_history','competition_bindings_live','pricing_live_cache','import_metadata','pricing_override','pricing_reference','credential_accounts','model_endpoints','credentials'";
 
 #[derive(Clone)]
 pub struct Store {
@@ -12,6 +20,7 @@ pub struct Store {
     snapshot_connection: Option<Arc<Mutex<Connection>>>,
     document_gate: Arc<parking_lot::ReentrantMutex<()>>,
     post_commit:Arc<Mutex<Vec<Vec<Box<dyn FnOnce()+Send>>>>>,
+    epoch: u64,
 }
 
 impl Store {
@@ -483,6 +492,21 @@ impl Store {
         }
         let mut connection = Connection::open(path.as_ref())?;
         connection.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS documents (collection TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(collection,id)); CREATE INDEX IF NOT EXISTS documents_usage_history_run ON documents(json_extract(value,'$.run_id')) WHERE collection='usage_history'; CREATE INDEX IF NOT EXISTS documents_src_live_task_kind ON documents(json_extract(value,'$.values.task_id'),json_extract(value,'$.values.kind')) WHERE collection='src_live_records'; CREATE INDEX IF NOT EXISTS documents_competition_events_scope ON documents(json_extract(value,'$.competition_id')) WHERE collection='competition_events_live'; CREATE INDEX IF NOT EXISTS documents_competition_events_seq ON documents(json_extract(value,'$.global_seq')) WHERE collection='competition_events_live'; CREATE TABLE IF NOT EXISTS chat_event_clock (id INTEGER PRIMARY KEY CHECK(id=1), head INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS chat_events (seq INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, stream_seq INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE, event_type TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(thread_id,stream_seq)); CREATE INDEX IF NOT EXISTS chat_events_turn ON chat_events(thread_id,turn_id,stream_seq); CREATE INDEX IF NOT EXISTS chat_events_stream ON chat_events(thread_id,seq);")?;
+        connection.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS data_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+             INSERT OR IGNORE INTO data_revision(id,revision) VALUES(1,0);
+             CREATE TRIGGER IF NOT EXISTS data_revision_insert AFTER INSERT ON documents WHEN NEW.collection IN ({list}) BEGIN UPDATE data_revision SET revision=revision+1 WHERE id=1; END;
+             CREATE TRIGGER IF NOT EXISTS data_revision_update AFTER UPDATE OF value ON documents WHEN NEW.collection IN ({list}) BEGIN UPDATE data_revision SET revision=revision+1 WHERE id=1; END;
+             CREATE TRIGGER IF NOT EXISTS data_revision_delete AFTER DELETE ON documents WHEN OLD.collection IN ({list}) BEGIN UPDATE data_revision SET revision=revision+1 WHERE id=1; END;",
+            list = REVISION_COLLECTIONS,
+        ))?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS runs_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+             INSERT OR IGNORE INTO runs_revision(id,revision) VALUES(1,0);
+             CREATE TRIGGER IF NOT EXISTS runs_revision_insert AFTER INSERT ON documents WHEN NEW.collection='runs' BEGIN UPDATE runs_revision SET revision=revision+1 WHERE id=1; END;
+             CREATE TRIGGER IF NOT EXISTS runs_revision_update AFTER UPDATE OF value ON documents WHEN NEW.collection='runs' BEGIN UPDATE runs_revision SET revision=revision+1 WHERE id=1; END;
+             CREATE TRIGGER IF NOT EXISTS runs_revision_delete AFTER DELETE ON documents WHEN OLD.collection='runs' BEGIN UPDATE runs_revision SET revision=revision+1 WHERE id=1; END;",
+        )?;
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS documents_conversation_queue
              ON documents(json_array_length(value,'$.queue'), id)
@@ -607,6 +631,36 @@ impl Store {
             snapshot_connection,
             document_gate:Arc::new(parking_lot::ReentrantMutex::new(())),
             post_commit:Arc::new(Mutex::new(Vec::new())),
+            epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+    /// Process-unique identity of this store, so caches cannot collide between
+    /// separately opened stores (tests, embedded callers).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    /// Monotonic revision of the collections read by usage and pricing
+    /// projections. Bumped by SQLite triggers on write, so this read is O(1).
+    pub fn data_revision(&self) -> rusqlite::Result<u64> {
+        let _connection_gate = self.document_gate.lock();
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        conn.query_row("SELECT revision FROM data_revision WHERE id=1", [], |row| {
+            row.get(0)
+        })
+    }
+    /// Monotonic revision of the `runs` collection, tracked separately so run
+    /// updates do not invalidate the usage/pricing caches.
+    pub fn runs_revision(&self) -> rusqlite::Result<u64> {
+        let _connection_gate = self.document_gate.lock();
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        conn.query_row("SELECT revision FROM runs_revision WHERE id=1", [], |row| {
+            row.get(0)
         })
     }
     pub(crate) fn read_committed(&self, collection: &str, id: &str) -> rusqlite::Result<Option<Value>> {

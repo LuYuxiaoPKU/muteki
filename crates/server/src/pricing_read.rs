@@ -22,6 +22,7 @@ use crate::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex as StdMutex};
 
 const RATE_URL: &str =
     "https://raw.githubusercontent.com/jiayuqi7813/model-prices/main/prices.json";
@@ -62,6 +63,43 @@ fn validate_feed(document: &Value) -> Result<(), String> {
         return Err("Public pricing feed contains no valid prices".into());
     }
     Ok(())
+}
+/// Parsed pricing snapshot shared by every usage/pricing read in the process.
+/// The live document is ~9 MB; re-parsing it per request dominated `/api/usage`
+/// CPU, so it is cached until `Store::data_revision` reports a pricing write.
+struct Snapshot {
+    live: Value,
+    saved: Value,
+    rates: Arc<BTreeMap<String, Value>>,
+    meta: Value,
+    has_rates: bool,
+}
+static SNAPSHOT_CACHE: StdMutex<Option<(u64, u64, Arc<Snapshot>)>> = StdMutex::new(None);
+fn snapshot(store: &Store) -> rusqlite::Result<Arc<Snapshot>> {
+    let epoch = store.epoch();
+    let revision = store.data_revision()?;
+    if let Ok(guard) = SNAPSHOT_CACHE.lock()
+        && let Some((cached_epoch, cached_revision, cached)) = guard.as_ref()
+        && *cached_epoch == epoch
+        && *cached_revision == revision
+    {
+        return Ok(cached.clone());
+    }
+    let live = store.get(LIVE_COLLECTION, LIVE_KEY)?.unwrap_or(Value::Null);
+    let (saved, parsed) = selected_snapshot(store, &live)?;
+    let has_rates = !parsed.is_empty();
+    let meta = describe_snapshot(&saved, &live, has_rates, now());
+    let loaded = Arc::new(Snapshot {
+        live,
+        saved,
+        rates: Arc::new(parsed),
+        meta,
+        has_rates,
+    });
+    if let Ok(mut guard) = SNAPSHOT_CACHE.lock() {
+        *guard = Some((epoch, revision, loaded.clone()));
+    }
+    Ok(loaded)
 }
 fn selected_snapshot(
     store: &Store,
@@ -118,13 +156,19 @@ fn describe_snapshot(saved: &Value, live: &Value, available: bool, at: f64) -> V
         "refresh_supported":true,"read_only":true,"historical":imported,
         "message":message})
 }
-fn should_refresh(snapshot: &Value, live: &Value, refresh: bool, at: f64) -> bool {
+fn should_refresh(
+    snapshot: &Value,
+    live: &Value,
+    has_rates: bool,
+    refresh: bool,
+    at: f64,
+) -> bool {
     let max_age = if refresh { 60.0 } else { 86400.0 };
     if number(&live["last_attempt_at"]).is_some_and(|last| at - last < 60.0) {
         return false;
     }
     !(snapshot["source"] == RATE_URL
-        && !parse_rates(&snapshot["document"]).is_empty()
+        && has_rates
         && number(&snapshot["fetched_at"]).is_some_and(|last| at - last < max_age))
 }
 async fn fetch_feed() -> Result<Value, String> {
@@ -189,15 +233,20 @@ fn publish_attempt(
 pub async fn ensure(store: &Store, refresh: bool) -> rusqlite::Result<()> {
     let _guard = match REFRESH_LOCK.try_lock() {
         Ok(guard) => guard,
-        Err(_) if !refresh && !rates(store)?.0.is_empty() => return Ok(()),
+        Err(_) if !refresh && snapshot(store)?.has_rates => return Ok(()),
         Err(_) => REFRESH_LOCK.lock().await,
     };
-    let live = store.get(LIVE_COLLECTION, LIVE_KEY)?.unwrap_or(Value::Null);
-    let (snapshot, _) = selected_snapshot(store, &live)?;
+    let loaded = snapshot(store)?;
     let at = now();
-    if should_refresh(&snapshot, &live, refresh, at) {
+    if should_refresh(
+        &loaded.saved,
+        &loaded.live,
+        loaded.has_rates,
+        refresh,
+        at,
+    ) {
         let result = fetch_feed().await;
-        publish_attempt(store, live, result, at)?;
+        publish_attempt(store, loaded.live.clone(), result, at)?;
     }
     Ok(())
 }
@@ -423,11 +472,10 @@ fn parse_rates(document: &Value) -> BTreeMap<String, Value> {
     }
     rates
 }
+#[cfg(test)]
 fn rates(store: &Store) -> rusqlite::Result<(BTreeMap<String, Value>, Value)> {
-    let live = store.get(LIVE_COLLECTION, LIVE_KEY)?.unwrap_or(Value::Null);
-    let (saved, parsed) = selected_snapshot(store, &live)?;
-    let meta = describe_snapshot(&saved, &live, !parsed.is_empty(), now());
-    Ok((parsed, meta))
+    let loaded = snapshot(store)?;
+    Ok(((*loaded.rates).clone(), loaded.meta.clone()))
 }
 
 fn entries(store: &Store, kind: &str) -> rusqlite::Result<Vec<Value>> {
@@ -438,7 +486,8 @@ fn entries(store: &Store, kind: &str) -> rusqlite::Result<Vec<Value>> {
         .collect())
 }
 pub fn catalog(store: &Store, search: &str, selected_engine: &str) -> rusqlite::Result<Value> {
-    let (rates, meta) = rates(store)?;
+    let loaded = snapshot(store)?;
+    let rates = &loaded.rates;
     let query = search.to_lowercase();
     let catalog: Vec<_> = rates
         .iter()
@@ -462,7 +511,7 @@ pub fn catalog(store: &Store, search: &str, selected_engine: &str) -> rusqlite::
             .collect())
     };
     Ok(
-        json!({"catalog":catalog,"overrides":select("override")?,"references":select("reference")?,"meta":meta}),
+        json!({"catalog":catalog,"overrides":select("override")?,"references":select("reference")?,"meta":loaded.meta.clone()}),
     )
 }
 fn matches<'a>(rows: &'a [Value], item: &Value) -> Result<Option<&'a Value>, ()> {
@@ -496,7 +545,8 @@ fn matches<'a>(rows: &'a [Value], item: &Value) -> Result<Option<&'a Value>, ()>
     }
 }
 pub fn resolve(store: &Store, items: &[Value]) -> Result<Value, String> {
-    let (rates, _) = rates(store).map_err(|_| "Could not read pricing metadata")?;
+    let loaded = snapshot(store).map_err(|_| "Could not read pricing metadata")?;
+    let rates = &loaded.rates;
     let overrides = entries(store, "override").map_err(|_| "Could not read pricing overrides")?;
     let references =
         entries(store, "reference").map_err(|_| "Could not read pricing references")?;
@@ -728,7 +778,7 @@ pub fn resolve(store: &Store, items: &[Value]) -> Result<Value, String> {
 
 /// Describe catalog availability without repricing captured usage records.
 pub fn metadata(store: &Store) -> rusqlite::Result<Value> {
-    Ok(rates(store)?.1)
+    Ok(snapshot(store)?.meta.clone())
 }
 
 #[cfg(test)]
@@ -773,21 +823,21 @@ mod refresh_tests {
             .put("import_metadata", "_usage_model_rates.json", &imported)
             .unwrap();
         let attempt = 100000.0;
-        assert!(should_refresh(&Value::Null, &Value::Null, false, attempt));
+        assert!(should_refresh(&Value::Null, &Value::Null, false, false, attempt));
         publish_attempt(&store, Value::Null, Err("HTTP 503".into()), attempt).unwrap();
         let (rows, meta) = rates(&store).unwrap();
         assert_eq!(rows["provider/model"]["standard"]["input"], 2.0);
         assert_eq!(meta["status"], "cached");
         assert_eq!(meta["last_error"], "HTTP 503");
         let failed = store.get(LIVE_COLLECTION, LIVE_KEY).unwrap().unwrap();
-        assert!(!should_refresh(&failed, &failed, true, attempt + 59.0));
-        assert!(should_refresh(&failed, &failed, true, attempt + 60.0));
+        assert!(!should_refresh(&failed, &failed, false, true, attempt + 59.0));
+        assert!(should_refresh(&failed, &failed, false, true, attempt + 60.0));
         publish_attempt(&store, failed, Ok(document.clone()), attempt + 60.0).unwrap();
         let valid = store.get(LIVE_COLLECTION, LIVE_KEY).unwrap().unwrap();
-        assert!(!should_refresh(&valid, &valid, true, attempt + 119.0));
-        assert!(should_refresh(&valid, &valid, true, attempt + 120.0));
-        assert!(!should_refresh(&valid, &valid, false, attempt + 86459.0));
-        assert!(should_refresh(&valid, &valid, false, attempt + 86460.0));
+        assert!(!should_refresh(&valid, &valid, true, true, attempt + 119.0));
+        assert!(should_refresh(&valid, &valid, true, true, attempt + 120.0));
+        assert!(!should_refresh(&valid, &valid, true, false, attempt + 86459.0));
+        assert!(should_refresh(&valid, &valid, true, false, attempt + 86460.0));
         let generated = generated_timestamp(&document["_meta"]["generated_at"]).unwrap();
         assert_eq!(
             describe_snapshot(&valid, &valid, true, generated)["status"],
@@ -824,11 +874,11 @@ mod refresh_tests {
             .put("import_metadata", "_usage_model_rates.json", &imported)
             .unwrap();
         let (snapshot, _) = selected_snapshot(&store, &Value::Null).unwrap();
-        assert!(!should_refresh(&snapshot, &Value::Null, false, 100061.0));
-        assert!(should_refresh(&snapshot, &Value::Null, true, 100061.0));
+        assert!(!should_refresh(&snapshot, &Value::Null, true, false, 100061.0));
+        assert!(should_refresh(&snapshot, &Value::Null, true, true, 100061.0));
         let failed = json!({"last_attempt_at":100060.0,"last_error":"timeout"});
-        assert!(!should_refresh(&snapshot, &failed, true, 100061.0));
-        assert!(should_refresh(&snapshot, &failed, true, 100120.0));
+        assert!(!should_refresh(&snapshot, &failed, true, true, 100061.0));
+        assert!(should_refresh(&snapshot, &failed, true, true, 100120.0));
         assert_eq!(
             store
                 .get("import_metadata", "_usage_model_rates.json")
