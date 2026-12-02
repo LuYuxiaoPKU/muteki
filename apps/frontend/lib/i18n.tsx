@@ -1586,6 +1586,7 @@ const STRINGS: Dict = {
   "rv.insp.workers": { zh: "Worker", en: "Workers" },
   "rv.insp.online": { zh: "{online}/{total} 在线", en: "{online}/{total} online" },
   "rv.insp.ended": { zh: "已结束 {n}", en: "Ended {n}" },
+  "rv.insp.flagged": { zh: "夺旗者 {n}", en: "Flag winners {n}" },
   "rv.insp.openWorkers": { zh: "在运行时查看全部 Worker", en: "Open all workers in Runtime" },
   "rv.insp.task": { zh: "任务", en: "Task" },
   "rv.insp.facts": { zh: "{n} 条 Fact", en: "{n} facts" },
