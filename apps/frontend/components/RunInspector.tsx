@@ -220,7 +220,6 @@ export function RunInspector({
   const spawnEngines = providerWorkerEngines(readyCatalog(useProviderDescriptors()));
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set(["task"]));
   const [showEnded, setShowEnded] = useState(false);
-  const [showFlagged, setShowFlagged] = useState(true);
   const localPi = useLocalPiInspector(
     deck.runId, isLocalPi, running,
     `${deck.localPiSession?.turnCount ?? deck.localPiSession?.turn_count ?? 0}:${deck.finished}:${deck.flags.length}`,
@@ -301,20 +300,10 @@ export function RunInspector({
 
   const curIds = currentGenWorkerIds(deck);
   const onlineCount = curIds.filter((id) => laneFor(id).online !== false).length;
-  const flagAgents = useMemo(() => {
-    const captured = new Set<string>();
-    for (const origin of Object.values(deck.blackboard.flagOrigins ?? {})) {
-      if (origin?.actor) captured.add(origin.actor);
-    }
-    for (const id of rawIds) {
-      if (deck.lanes[id]?.solved) captured.add(id);
-    }
-    return captured;
-  }, [deck.blackboard.flagOrigins, deck.lanes, rawIds]);
-  const flagIds = ids.filter((id) => flagAgents.has(id));
-  const liveIds = ids.filter((id) => !flagAgents.has(id) && laneFor(id).online !== false);
-  const endedIds = ids.filter((id) => !flagAgents.has(id) && laneFor(id).online === false);
-  const foldEnded = liveIds.length > 0 || flagIds.length > 0;
+  const activeIds = ids.filter((id) => laneFor(id).online !== false || laneFor(id).solved);
+  const endedIds = ids.filter((id) => !activeIds.includes(id));
+  const foldEnded = running && activeIds.length > 0;
+  const shownIds = foldEnded ? activeIds : ids;
 
   const sectionOpen = (key: string) => !collapsedSections.has(key);
   const toggleSection = (key: string) => {
@@ -560,26 +549,15 @@ export function RunInspector({
             <div className="rv-empty">{t("insp.run.noWorkersHint")}</div>
           ) : (
             <div className="rv-wk-list">
-              {liveIds.map(workerRow)}
-              {flagIds.length > 0 && (
+              {shownIds.map(workerRow)}
+              {foldEnded && endedIds.length > 0 && (
                 <>
-                  <button type="button" className="rv-wk-fold" aria-expanded={showFlagged} onClick={() => setShowFlagged((value) => !value)}>
+                  <button type="button" className="rv-wk-fold" aria-expanded={showEnded} onClick={() => setShowEnded((value) => !value)}>
                     <Icon name="chevronDown" size={12} className="rv-sec-chev" />
-                    <span>{t("rv.insp.flagged", { n: flagIds.length })}</span>
+                    <span>{t("rv.insp.ended", { n: endedIds.length })}</span>
                   </button>
-                  {showFlagged && flagIds.map(workerRow)}
+                  {showEnded && endedIds.map(workerRow)}
                 </>
-              )}
-              {endedIds.length > 0 && (
-                foldEnded ? (
-                  <>
-                    <button type="button" className="rv-wk-fold" aria-expanded={showEnded} onClick={() => setShowEnded((value) => !value)}>
-                      <Icon name="chevronDown" size={12} className="rv-sec-chev" />
-                      <span>{t("rv.insp.ended", { n: endedIds.length })}</span>
-                    </button>
-                    {showEnded && endedIds.map(workerRow)}
-                  </>
-                ) : endedIds.map(workerRow)
               )}
             </div>
           )}
