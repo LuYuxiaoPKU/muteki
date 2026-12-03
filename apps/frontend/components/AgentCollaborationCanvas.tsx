@@ -17,7 +17,7 @@ import {
   type Node,
   type NodeChange,
 } from "@xyflow/react";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 
 import { Icon } from "@muteki/ui";
 import { isContextMenuKey, shouldUseNativeContextMenu } from "@muteki/ui";
@@ -1803,6 +1803,6 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
   );
 }
 
-export function AgentCollaborationCanvas(props: CanvasProps) {
+export const AgentCollaborationCanvas = memo(function AgentCollaborationCanvas(props: CanvasProps) {
   return <ReactFlowProvider key={props.deck.runId}><AgentCollaborationInner {...props} /></ReactFlowProvider>;
-}
+});

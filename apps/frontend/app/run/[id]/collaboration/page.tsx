@@ -22,6 +22,7 @@ import {
   type RunWorkspaceMode,
 } from "@/lib/runWorkspaceRoutes";
 import { killWorker, spawnWorker, useRun } from "@/lib/useRun";
+import { useThrottledValue } from "@/lib/useThrottledValue";
 import { CTF_DEMO_NOTICE, ctfDemoDeck } from "@/lib/ctfDemoRun";
 import { toWorkerIdentity, workerDisplayName } from "@/lib/workers";
 
@@ -30,6 +31,10 @@ const AgentCollaborationCanvas = dynamic(
   () => import("@/components/AgentCollaborationCanvas").then((module) => module.AgentCollaborationCanvas),
   { ssr: false, loading: () => <CollaborationSkeleton /> },
 );
+
+// The canvas rebuilds its node/edge model from the deck; sample the streaming
+// deck instead of forwarding every reasoning token (tens of events per second).
+const COLLAB_DECK_SAMPLE_MS = 250;
 
 type FocusTarget = { id: string; nonce: number };
 
@@ -45,12 +50,14 @@ function CollaborationPage() {
   const runId = rawId ? decodeURIComponent(rawId) : "";
   const demoDeck = ctfDemoDeck(runId);
   const liveRun = useRun(demoDeck ? "" : runId);
-  const deck = demoDeck ?? liveRun.deck;
+  const deck = useThrottledValue(demoDeck ?? liveRun.deck, COLLAB_DECK_SAMPLE_MS);
   const connected = demoDeck ? true : liveRun.connected;
-  const demoNotice = () => toast(CTF_DEMO_NOTICE, { icon: "info" });
+  const demoNotice = useCallback(() => toast(CTF_DEMO_NOTICE, { icon: "info" }), []);
   const running = isRunActive(deck);
   const loading = !deck.started;
   const mode: RunWorkspaceMode = asRunWorkspaceMode(deck.mode) ?? "ctf";
+  const deckRef = useRef(deck);
+  deckRef.current = deck;
   const [killConfirm, setKillConfirm] = useState<{ id: string; label: string } | null>(null);
   const [killBusy, setKillBusy] = useState(false);
   const initialFocus = useRef<{ agent: FocusTarget | null; knowledge: FocusTarget | null } | null>(null);
@@ -79,18 +86,23 @@ function CollaborationPage() {
       router.replace(conversationPath);
     }
   }, [deck.driverKind, conversationPath, router]);
-  const onSpawnWorker = async (engine?: string) => {
+  const onSpawnWorker = useCallback(async (engine?: string) => {
     if (!runId) return;
     if (demoDeck) { demoNotice(); return; }
     const ok = await spawnWorker(runId, engine);
     if (ok === null) return;
     toast(t(ok ? "toast.workerSpawned" : "toast.actionFailed"), { tone: ok ? "success" : "danger", icon: "cpu" });
-  };
-  const onKillWorker = (solverId: string) => {
+  }, [demoDeck, demoNotice, runId, t]);
+  const onKillWorker = useCallback((solverId: string) => {
     if (demoDeck) { demoNotice(); return; }
-    const siblings = workerIds(deck).map((id) => toWorkerIdentity(id, deck.lanes[id]));
-    setKillConfirm({ id: solverId, label: workerDisplayName(solverId, toWorkerIdentity(solverId, deck.lanes[solverId]), siblings).title });
-  };
+    const current = deckRef.current;
+    const siblings = workerIds(current).map((id) => toWorkerIdentity(id, current.lanes[id]));
+    setKillConfirm({ id: solverId, label: workerDisplayName(solverId, toWorkerIdentity(solverId, current.lanes[solverId]), siblings).title });
+  }, [demoDeck, demoNotice]);
+  const onOpenTimeline = useCallback((id: string) => go(toRuntime("timeline", ["speaker", id])), [go, toRuntime]);
+  const onOpenWorker = useCallback((id: string) => go(toRuntime("workers", ["worker", id])), [go, toRuntime]);
+  const onOpenFact = useCallback((seq: number) => go(toRuntime("evidence", ["fact", seq])), [go, toRuntime]);
+  const onOpenPoc = useCallback((id: string) => go(toRuntime("pocs", ["poc", id])), [go, toRuntime]);
   const confirmKill = async () => {
     if (!killConfirm || killBusy || !runId) return;
     setKillBusy(true);
@@ -145,10 +157,10 @@ function CollaborationPage() {
             running={running}
             onKillWorker={onKillWorker}
             onSpawnWorker={onSpawnWorker}
-            onOpenTimeline={(id) => go(toRuntime("timeline", ["speaker", id]))}
-            onOpenWorker={(id) => go(toRuntime("workers", ["worker", id]))}
-            onOpenFact={(seq) => go(toRuntime("evidence", ["fact", seq]))}
-            onOpenPoc={(id) => go(toRuntime("pocs", ["poc", id]))}
+            onOpenTimeline={onOpenTimeline}
+            onOpenWorker={onOpenWorker}
+            onOpenFact={onOpenFact}
+            onOpenPoc={onOpenPoc}
             focusAgent={initialFocus.current.agent}
             focusKnowledge={initialFocus.current.knowledge}
           />

@@ -87,13 +87,13 @@ pub(super) fn record(state:&AppState,run_id:&str,invocation:&str,spec:&worker::W
         for field in COUNTERS{history[field]=total[field].clone();}
         if state.store.put_many_if(&[("run_usage_invocations",&key,before.as_ref())],&[("run_usage_invocations",&key,&record),("usage_history",&key,&history)]).map_err(|e|e.to_string())?{
 
-            let all=state.store.list("run_usage_invocations").map_err(|e|e.to_string())?.into_iter().filter(|row|row["run_id"]==run_id&&main_invocation(row)).collect::<Vec<_>>();
+            let rows=state.store.list("run_usage_invocations").map_err(|e|e.to_string())?;
+            let (all,auxiliary):(Vec<_>,Vec<_>)=rows.into_iter().filter(|row|row["run_id"]==run_id).partition(|row|main_invocation(row));
             let known=all.iter().filter_map(|row|number(&row["totals"]["usd"])).collect::<Vec<_>>();let amount=(!known.is_empty()).then(||known.iter().sum::<f64>());
             let partial=all.iter().any(|row|row["totals"]["cost_status"]!="known");let mut aggregate=json!({"usd":amount,"cost_status":if partial{"partial"}else{"known"},"invocations":all.len()});
             for field in COUNTERS{let values=all.iter().filter_map(|row|number(&row["totals"][field])).collect::<Vec<_>>();aggregate[field]=if values.is_empty(){Value::Null}else{json!(values.iter().sum::<f64>())};}
             let handle=state.runs.handle(state,run_id);if let Some(amount)=amount{handle.cost_usage.lock().unwrap().total_usd=amount;}
             let mut payload=total;payload["execution_generation"]=record["generation"].clone();payload["invocation_id"]=json!(invocation);payload["measurement_scope"]=json!("invocation_cumulative");payload["run_total"]=aggregate;payload["accounting_source"]=json!("run_usage_ledger");payload["scope"]=json!(if auxiliary_role(role){"auxiliary"}else{"solve"});
-            let auxiliary=state.store.list("run_usage_invocations").map_err(|e|e.to_string())?.into_iter().filter(|row|row["run_id"]==run_id&&!main_invocation(row)).collect::<Vec<_>>();
             let mut aux=json!({"usd":auxiliary.iter().filter_map(|r|number(&r["totals"]["usd"])).sum::<f64>(),"invocations":auxiliary.len(),"cost_status":if auxiliary.iter().all(|r|r["totals"]["cost_status"]=="known"){"known"}else{"partial"}});
             for field in COUNTERS{aux[field]=json!(auxiliary.iter().filter_map(|r|number(&r["totals"][field])).sum::<f64>());}
             payload["auxiliary_total"]=aux;

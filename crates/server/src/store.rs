@@ -709,34 +709,50 @@ impl Store {
         )
     }
     pub fn get(&self, collection: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-        let _connection_gate=self.document_gate.lock();
-        let conn = self
-            .connection
-            .lock()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        get_locked(&conn, collection, id)
+        let raw: Option<String> = {
+            let _connection_gate = self.document_gate.lock();
+            let conn = self
+                .connection
+                .lock()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            conn.query_row(
+                "SELECT value FROM documents WHERE collection=?1 AND id=?2",
+                params![collection, id],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        raw.map(decode).transpose()
     }
     pub fn list(&self, collection: &str) -> rusqlite::Result<Vec<Value>> {
-        let _connection_gate=self.document_gate.lock();
-        let conn = self
-            .connection
-            .lock()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut stmt =
-            conn.prepare("SELECT value FROM documents WHERE collection=?1 ORDER BY id")?;
-        let rows = stmt.query_map([collection], |row| decode(row.get(0)?))?;
-        rows.collect()
+        let raw: Vec<String> = {
+            let _connection_gate = self.document_gate.lock();
+            let conn = self
+                .connection
+                .lock()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let mut stmt =
+                conn.prepare("SELECT value FROM documents WHERE collection=?1 ORDER BY id")?;
+            let rows = stmt.query_map([collection], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        raw.into_iter().map(decode).collect()
     }
     pub fn entries(&self, collection: &str) -> rusqlite::Result<Vec<(String, Value)>> {
-        let _connection_gate = self.document_gate.lock();
-        let conn = self
-            .connection
-            .lock()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut stmt =
-            conn.prepare("SELECT id, value FROM documents WHERE collection=?1 ORDER BY id")?;
-        let rows = stmt.query_map([collection], |row| Ok((row.get(0)?, decode(row.get(1)?)?)))?;
-        rows.collect()
+        let raw: Vec<(String, String)> = {
+            let _connection_gate = self.document_gate.lock();
+            let conn = self
+                .connection
+                .lock()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let mut stmt =
+                conn.prepare("SELECT id, value FROM documents WHERE collection=?1 ORDER BY id")?;
+            let rows = stmt.query_map([collection], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<(String, String)>>>()?
+        };
+        raw.into_iter()
+            .map(|(id, value)| Ok((id, decode(value)?)))
+            .collect()
     }
     pub fn conversation_share(&self, id: &str, token_hash: &str) -> rusqlite::Result<Option<Value>> {
         let _connection_gate = self.document_gate.lock();
