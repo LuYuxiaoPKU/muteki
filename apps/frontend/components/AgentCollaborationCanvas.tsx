@@ -156,6 +156,10 @@ const PRO_OPTIONS = { hideAttribution: true };
 const DEFAULT_EDGE_OPTIONS = { type: "floating" };
 const EDGE_MARKER = { type: MarkerType.ArrowClosed, width: 15, height: 15 };
 const EDGE_LABEL_STYLE = { fontSize: 16, fontWeight: 650 };
+// Dragging a dense canvas repaints the whole edge layer on every pointer
+// event; above this many mounted relations the edge layer is suspended for
+// the duration of the drag and restored on release.
+const PAN_SUSPEND_EDGES_MIN = 200;
 const EDGE_LABEL_PADDING: [number, number] = [5, 3];
 const RELATED_STYLE = { opacity: 1 };
 const UNRELATED_STYLE = { opacity: 0.12 };
@@ -250,6 +254,17 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
   const pageVisible = usePageActiveStore();
   const [shellOnScreen, setShellOnScreen] = useState(true);
   const pageActive = pageVisible && shellOnScreen;
+  // A canvas kept mounted while its document is hidden or its desktop
+  // workspace is inactive must stop its compositor animations as well as its
+  // JS tickers, or WebRender keeps drawing the graph every vsync. The
+  // stylesheet keys off this attribute. Split-screen windows stay active.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.collabActive = pageActive ? "true" : "false";
+    return () => {
+      delete root.dataset.collabActive;
+    };
+  }, [pageActive]);
   const restored = useRef(loadCollabView(deck.runId)).current;
   const settledDeck = useRef(deck);
   useEffect(() => { if (pageActive) settledDeck.current = deck; }, [deck, pageActive]);
@@ -268,6 +283,10 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
   const [autoCollapsedIds, setAutoCollapsedIds] = useState<Set<string>>(() => new Set());
   const [zoomExpanded, setZoomExpanded] = useState(false);
   const compactView = useStore((state) => state.transform[2] < ZOOM.compact);
+  // Edge labels are an SVG rect+text per relation. At overview zoom they are
+  // illegible but still painted, so only render them once the viewport is
+  // close enough to read them (or when an edge is part of the current focus).
+  const labelsByDefault = useStore((state) => state.transform[2] >= ZOOM.edgeLabels);
   const zoomWantsExpansion = useStore((state) => state.transform[2] >= (zoomExpanded ? ZOOM.detailExit : ZOOM.detailEnter));
   useEffect(() => {
     if (zoomWantsExpansion === zoomExpanded) return;
@@ -1141,7 +1160,9 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
     return ports;
   }, [positions, visibleRelations]);
 
-  const edgeCandidates = useMemo<Signed<Edge>[]>(() => visibleRelations.map((relation) => {
+  const edgeCandidates = useMemo<Signed<Edge>[]>(() => {
+    const focusActive = Boolean(selection.agentId || selection.relationId || chain);
+    return visibleRelations.map((relation) => {
     const coordinatorFocus = selection.agentId === COORDINATOR_ID && !selectedRelation;
     const endpointsMatch = !matchedAgentIds || (matchedAgentIds.has(relation.source) && matchedAgentIds.has(relation.target));
     const related = (selectedRelation
@@ -1151,13 +1172,19 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
         : !chain || (chain.has(relation.source) && chain.has(relation.target)))
       && endpointsMatch;
     const selected = relation.id === selection.relationId;
+    const multi = relation.count > 1;
     const label = relationLabel(relation.kind, t);
-    const text = relation.count > 1 ? `${label} ×${relation.count}` : label;
+    const text = multi ? `${label} ×${relation.count}` : label;
     const recent = running && now - toEpochMs(relation.lastTs) < RELATION_RECENT_WINDOW_MS;
     const animated = relation.active && recent && !reduceMotion;
+    // Single dispatch labels are the noisiest kind and were previously hidden
+    // by the stylesheet at every zoom; rendering their rect+text only to paint
+    // them at opacity 0 was wasted SVG work, so skip them entirely. Selection
+    // and the hover tip still surface the relation.
+    const labelVisible = selected || !(relation.kind === "dispatch" && !multi);
+    const labelOn = labelVisible && (selected || labelsByDefault || (focusActive && related));
     const sourceName = relation.initiator === OPERATOR_ID ? actorName(OPERATOR_ID) : actorName(relation.source);
     const ariaLabel = t(`collab.direction.${relation.kind}`, { source: sourceName, target: actorName(relation.target) });
-    const multi = relation.count > 1;
     const geometry: CollabEdgeGeometry = layoutMode === "timeline"
       ? (relation.kind === "dispatch" ? "straight" : "smoothstep")
       : "bezier";
@@ -1168,7 +1195,7 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
       target: relation.target,
       type: "floating",
       animated,
-      label: text,
+      label: labelOn ? text : undefined,
       className: `collab-edge relation-${relation.kind} ${multi ? "multi" : ""} ${recent ? "recent" : ""} ${selected ? "selected" : ""} ${related ? "" : "dimmed"}`,
       markerEnd: EDGE_MARKER,
       style: related ? RELATED_STYLE : coordinatorFocus ? COORDINATOR_UNRELATED_STYLE : UNRELATED_STYLE,
@@ -1183,10 +1210,11 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
     };
     return {
       id: relation.id,
-      signature: [relation.kind, relation.source, relation.target, relation.count, relation.lastTs, recent, animated, text, related, selected, coordinatorFocus, ariaLabel, geometry, ports.sourcePort, ports.targetPort].join(FIELD_SEPARATOR),
+      signature: [relation.kind, relation.source, relation.target, relation.count, relation.lastTs, recent, animated, labelOn, text, related, selected, coordinatorFocus, ariaLabel, geometry, ports.sourcePort, ports.targetPort].join(FIELD_SEPARATOR),
       item: edge,
     };
-  }), [actorName, chain, edgePorts, layoutMode, matchedAgentIds, now, reduceMotion, running, selectedRelation, selection.agentId, selection.relationId, t, visibleRelations]);
+    });
+  }, [actorName, chain, edgePorts, labelsByDefault, layoutMode, matchedAgentIds, now, reduceMotion, running, selectedRelation, selection.agentId, selection.relationId, t, visibleRelations]);
   const edges = useSignedList(edgeCandidates);
 
   const nodesInitialized = useNodesInitialized({ includeHiddenNodes: true });
@@ -1581,8 +1609,17 @@ function AgentCollaborationInner({ deck, running, onKillWorker, onOpenTimeline, 
             setContextMenu(null);
             setEdgeHover(null);
             if (event) setFollowNew(false);
+            const dragging = event instanceof globalThis.MouseEvent
+              || (typeof globalThis.TouchEvent !== "undefined" && event instanceof globalThis.TouchEvent);
+            const mountedEdges = canvasRef.current?.querySelectorAll(".react-flow__edge").length ?? 0;
+            if (dragging && mountedEdges >= PAN_SUSPEND_EDGES_MIN) {
+              canvasRef.current?.setAttribute("data-panning", "true");
+            }
           }}
-          onMoveEnd={(_, viewport) => patchCollabMemory(deck.runId, { viewport, fitted: true })}
+          onMoveEnd={(_, viewport) => {
+            canvasRef.current?.removeAttribute("data-panning");
+            patchCollabMemory(deck.runId, { viewport, fitted: true });
+          }}
           fitView={!skipInitialFit}
           defaultViewport={restored.memory.viewport}
           fitViewOptions={mobile ? { ...FIT_VIEW_OPTIONS, minZoom: ZOOM.min } : FIT_VIEW_OPTIONS}

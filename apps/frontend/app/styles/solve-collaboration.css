@@ -996,7 +996,9 @@
 .collab-edge.recent .react-flow__edge-text { fill: var(--bright); }
 .collab-edge .react-flow__edge-textbg { fill: var(--panel); fill-opacity: 1; stroke: var(--line2); stroke-width: .8; }
 .collab-edge .react-flow__edge-textwrapper { transition: opacity var(--control-feedback-dur) var(--ease-out); }
-.collab-edge.relation-dispatch:not(.multi):not(.selected):not(:hover):not(:focus-visible) .react-flow__edge-textwrapper { opacity: 0; }
+/* Suspended while a dense graph is dragged: every visible curve is repainted on
+   each pointer event unless the layer is taken out of the render tree. */
+.collab-canvas[data-panning="true"] .react-flow__edges { display: none; }
 .collab-canvas-empty {
   position: absolute;
   z-index: 8;
@@ -1829,6 +1831,23 @@ html[data-motion="reduce"] .collab-canvas .react-flow__edge.animated.relation-re
 html[data-motion="reduce"] .collab-canvas .react-flow__edge.animated.relation-verify .react-flow__edge-path { stroke-dasharray: 7 4; }
 html[data-motion="reduce"] .collab-canvas .react-flow__edge.animated.relation-report .react-flow__edge-path { stroke-dasharray: 1.5 4; }
 html[data-motion="reduce"] .collab-canvas .react-flow__edge.animated.relation-lock .react-flow__edge-path { stroke-dasharray: 8 3 2 3; }
+/* The canvas stays mounted while its document is hidden or its desktop
+   workspace is inactive (split-screen windows count as active). PageActive
+   stops the JS tickers; stop the compositor animations here as well,
+   otherwise WebRender renders the whole graph every vsync. */
+html[data-collab-active="false"] .collab-agent-state i::after,
+html[data-collab-active="false"] .collab-inspector-status i::after,
+html[data-collab-active="false"] .collab-agent-node.recent .collab-agent-state i::after,
+html[data-collab-active="false"] .collab-canvas-live i.live::after { animation: none; display: none; }
+html[data-collab-active="false"] .collab-agent-node.entering,
+html[data-collab-active="false"] .collab-coordinator-card.entering,
+html[data-collab-active="false"] .collab-knowledge-row.fresh,
+html[data-collab-active="false"] .collab-activity-row.fresh { animation: none; }
+html[data-collab-active="false"] .collab-canvas .react-flow__edge.animated .react-flow__edge-path { animation: none; stroke-dasharray: none; }
+html[data-collab-active="false"] .collab-canvas .react-flow__edge.animated.relation-review .react-flow__edge-path { stroke-dasharray: 3 5; }
+html[data-collab-active="false"] .collab-canvas .react-flow__edge.animated.relation-verify .react-flow__edge-path { stroke-dasharray: 7 4; }
+html[data-collab-active="false"] .collab-canvas .react-flow__edge.animated.relation-report .react-flow__edge-path { stroke-dasharray: 1.5 4; }
+html[data-collab-active="false"] .collab-canvas .react-flow__edge.animated.relation-lock .react-flow__edge-path { stroke-dasharray: 8 3 2 3; }
 .collab-sidebar-resizer {
   position: absolute;
   top: 0;

@@ -32,7 +32,7 @@ export function agentCardHeight(workItemRows = 0): number {
   return LAYOUT.nodeHeight + (workItemRows > 0 ? LAYOUT.workListGap + workItemRows * LAYOUT.workItemRowHeight : 0);
 }
 
-export const ZOOM = { min: 0.06, max: 1.8, fitMax: 1, compact: 0.55, detailEnter: 1.05, detailExit: 0.85, centerMin: 0.5, center: 0.75 } as const;
+export const ZOOM = { min: 0.06, max: 1.8, fitMax: 1, compact: 0.55, edgeLabels: 0.7, detailEnter: 1.05, detailExit: 0.85, centerMin: 0.5, center: 0.75 } as const;
 
 export const MINIMAP = { autoShowNodes: 8, width: 150, height: 96 } as const;
 
