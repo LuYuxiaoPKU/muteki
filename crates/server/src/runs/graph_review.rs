@@ -129,7 +129,7 @@ impl SharedGraph {
     }
 
     fn pending_review_proposals(&self) -> Vec<Value> {
-        let events = self.events();
+        let events = self.events_of_kinds(&[EV_REVIEW_PROPOSAL, EV_REVIEW_PROPOSAL_DECISION]);
         let decided: HashSet<i64> = events.iter()
             .filter(|event| event["kind"] == EV_REVIEW_PROPOSAL_DECISION)
             .filter_map(|event| event["payload"]["proposal_seq"].as_i64())

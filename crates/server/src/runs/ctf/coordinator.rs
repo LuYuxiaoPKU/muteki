@@ -203,6 +203,16 @@ pub(crate) fn dispatch_intents(
     proposed
 }
 
+/// `planning_trigger` only inspects events after `after`; read just those rows
+/// instead of decoding the whole event log on every coordinator tick.
+fn planning_trigger_for(graph: &SharedGraph, after: i64) -> Option<&'static str> {
+    if after < 0 {
+        // The planner answers the initial trigger without reading any events.
+        return ctf_planner::planning_trigger(&[], after);
+    }
+    ctf_planner::planning_trigger(&graph.events_since(after), after)
+}
+
 pub(super) async fn run(
     state: Arc<AppState>,
     run_id: String,
@@ -593,7 +603,13 @@ pub(super) async fn run(
                 .unwrap_or(8) as usize;
             let decisions = graph.drain_review_proposals(challenge_budget);
             if !decisions.is_empty() {
-                let graph_events = graph.events();
+                let first_applied = decisions
+                    .iter()
+                    .filter_map(|decision| decision["applied_seq"].as_i64())
+                    .min();
+                let graph_events = first_applied
+                    .map(|seq| graph.events_since(seq.saturating_sub(1)))
+                    .unwrap_or_default();
                 for decision in decisions {
                     if decision["decision"] == "accepted"
                         && let Some(seq) = decision["applied_seq"].as_i64()
@@ -692,7 +708,7 @@ pub(super) async fn run(
                     continue;
                 }
                 if assign.worker_role == "verifier" {
-                    for ev in graph.events() {
+                    for ev in graph.events_since(wm_before_conclude) {
                         if ev["seq"].as_i64().unwrap_or(0) > wm_before_conclude
                             && matches!(
                                 ev["kind"].as_str(),
@@ -897,7 +913,13 @@ pub(super) async fn run(
         let current_wm = graph.semantic_graph_watermark();
         let open_intents = graph.open_dispatchable_intents();
 
-        let ctf_trigger = { ctf_planner::planning_trigger(&graph.events(), last_decided_wm) };
+        // While a Reason task is running its plan is already in flight; skip the
+        // event scan entirely and let `last_decided_wm` catch up when it lands.
+        let ctf_trigger = if pending_ctf_reason.is_none() {
+            planning_trigger_for(&graph, last_decided_wm)
+        } else {
+            None
+        };
 
         let needs_plan = pending_ctf_reason.is_none()
             && (ctf_trigger.is_some()
@@ -975,8 +997,7 @@ pub(super) async fn run(
                             emit_event(&state,&run_id,Some("reason"),"context.save_failed",json!({"error":error,"cursor_advanced":false}));
                         }
                         let newer_input =
-                            ctf_planner::planning_trigger(&graph.events(), pending.watermark)
-                                .is_some();
+                            planning_trigger_for(&graph, pending.watermark).is_some();
                         last_decided_wm = if newer_input {
                             pending.watermark
                         } else {
@@ -1470,7 +1491,7 @@ pub(super) async fn run(
             if pending_ctf_reason.is_some()
                 || pending_ctf_challenger.is_some()
                 || ctf_retry_at.is_some()
-                || ctf_planner::planning_trigger(&graph.events(), last_decided_wm).is_some()
+                || planning_trigger_for(&graph, last_decided_wm).is_some()
             {
                 continue;
             }

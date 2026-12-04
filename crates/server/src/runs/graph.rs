@@ -2700,6 +2700,21 @@ impl SharedGraph {
         .collect()
     }
 
+    fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        let raw_payload: String = row.get(4)?;
+        let payload: Value = serde_json::from_str(&raw_payload).unwrap_or_else(|_| json!({}));
+        Ok(json!({
+            "seq": row.get::<_, i64>(0)?,
+            "ts": row.get::<_, f64>(1)?,
+            "kind": row.get::<_, String>(2)?,
+            "actor": row.get::<_, String>(3)?,
+            "payload": payload,
+            "artifact_id": row.get::<_, Option<String>>(5)?,
+            "verified": row.get::<_, i64>(6)? != 0,
+            "confidence": row.get::<_, f64>(7)?,
+        }))
+    }
+
     pub fn events(&self) -> Vec<Value> {
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT seq, ts, kind, actor, payload, artifact_id, verified, confidence
@@ -2707,25 +2722,47 @@ impl SharedGraph {
         ) else {
             return Vec::new();
         };
-        stmt.query_map([], |row| {
-            let raw_payload: String = row.get(4)?;
-            let payload: Value = serde_json::from_str(&raw_payload).unwrap_or_else(|_| json!({}));
-            Ok(json!({
-                "seq": row.get::<_, i64>(0)?,
-                "ts": row.get::<_, f64>(1)?,
-                "kind": row.get::<_, String>(2)?,
-                "actor": row.get::<_, String>(3)?,
-                "payload": payload,
-                "artifact_id": row.get::<_, Option<String>>(5)?,
-                "verified": row.get::<_, i64>(6)? != 0,
-                "confidence": row.get::<_, f64>(7)?,
-            }))
-        })
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .collect()
+        stmt.query_map([], Self::event_from_row)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// Events after `after` in seq order. `events.seq` is the rowid, so this is
+    /// a range scan that only decodes the rows the caller has not seen yet.
+    pub fn events_since(&self, after: i64) -> Vec<Value> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT seq, ts, kind, actor, payload, artifact_id, verified, confidence
+             FROM events WHERE seq > ?1 ORDER BY seq ASC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([after], Self::event_from_row)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// Events of the given kinds only, in seq order. `events.kind` is indexed.
+    fn events_of_kinds(&self, kinds: &[&str]) -> Vec<Value> {
+        let mut events = Vec::new();
+        for kind in kinds {
+            let Ok(mut stmt) = self.conn.prepare(
+                "SELECT seq, ts, kind, actor, payload, artifact_id, verified, confidence
+                 FROM events WHERE kind = ?1 ORDER BY seq ASC",
+            ) else {
+                continue;
+            };
+            if let Ok(rows) = stmt.query_map([*kind], Self::event_from_row) {
+                events.extend(rows.filter_map(Result::ok));
+            }
+        }
+        events.sort_by_key(|event| event["seq"].as_i64().unwrap_or(0));
+        events
     }
 
     /// Behavioral port of `muteki/swarm/graph_views.py::canonical_credentials`.
