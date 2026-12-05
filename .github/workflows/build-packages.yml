@@ -1,6 +1,16 @@
 name: build-packages
 
 on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit or tag to package (defaults to the triggering commit)
+        type: string
+        default: ""
+      upload_packages:
+        description: Retain downloadable packages
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       ref:
@@ -23,15 +33,17 @@ env:
 
 jobs:
   native:
-    if: github.repository == 'FishCodeTech/muteki'
     name: ${{ matrix.platform }}-${{ matrix.arch }} packages
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: darwin
-            arch: arm64
-            runner: macos-15
+          # darwin/arm64 需要 Developer ID Application（Team H53Q22J4T3）签名，
+          # scripts/package-macos.mjs 在 release+zip 时会硬性校验；本 fork 没有
+          # 该证书，故只保留 Linux。拿到签名身份后把下面三行加回来即可。
+          # - platform: darwin
+          #   arch: arm64
+          #   runner: macos-15
           - platform: linux
             arch: amd64
             runner: ubuntu-24.04
