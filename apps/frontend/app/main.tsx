@@ -12,6 +12,9 @@ import { DesktopQuitDialog } from "@/components/DesktopQuitDialog";
 import SchemeBoot from "@/components/SchemeBoot";
 import { WorkspaceAppShell } from "@/components/WorkspaceAppShell";
 import { NavigationProvider } from "@/lib/navigation";
+import { installChunkReload } from "@/lib/chunkReload";
+
+installChunkReload();
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {
