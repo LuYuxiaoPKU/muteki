@@ -1,13 +1,14 @@
 "use client";
 
-import { Button, Chip, HoverCard, Select, type Tone } from "@muteki/ui";
+import { Button, Chip, HoverCard, Select, toast, type Tone } from "@muteki/ui";
 
+import { NumberField } from "@/components/NumberField";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { DeckState, SolverLane, isReviewWorkerLane, isVerifierWorkerLane, workerChat, workerIds, currentGenWorkerIds } from "@/lib/events";
 import type { SwarmDigest } from "@/lib/events";
 import { useT } from "@/lib/i18n";
-import { useWorkerSpawnPending } from "@/lib/useRun";
+import { useWorkerLimit, useWorkerSpawnPending } from "@/lib/useRun";
 import { providerWorkerEngines, readyCatalog, useProviderDescriptors } from "@/lib/providerDescriptors";
 import { workerColor, workerEngine, toWorkerIdentity, workerDisplayName, workerGeneration } from "@/lib/workers";
 import { compactLaneStatus, laneActivityDetail, laneStatusBot, laneStatusKind, laneStatusTone, rosterGroup } from "@/lib/workerLanePresentation";
@@ -30,9 +31,41 @@ function WorkerSpawnControl({
   const [spawnEngine, setSpawnEngine] = useState("");
   const spawnPending = useWorkerSpawnPending(runId);
   const spawnEngines = providerWorkerEngines(readyCatalog(useProviderDescriptors()));
+  const { limit, apply } = useWorkerLimit(runId);
+  const [draft, setDraft] = useState("");
+  const [limitBusy, setLimitBusy] = useState(false);
+  const current = limit ?? 3;
+  const commitLimit = async () => {
+    const next = Math.max(1, Math.floor(Number(draft === "" ? current : draft) || current));
+    if (next === current) { setDraft(""); return; }
+    setLimitBusy(true);
+    try {
+      const ok = await apply(next);
+      toast(t(ok ? "workerDock.limitUpdated" : "toast.actionFailed"), { tone: ok ? "success" : "danger", icon: "cpu" });
+      if (ok) setDraft("");
+    } finally {
+      setLimitBusy(false);
+    }
+  };
   if (!running) return null;
   return (
     <div className="wlane-spawn">
+      <NumberField
+        ariaLabel={t("workerDock.limit")}
+        min={1}
+        value={draft === "" ? current : draft}
+        onChange={(next) => setDraft(next)}
+        title={t("workerDock.limitHint")}
+      />
+      <Button
+        variant="unstyled"
+        className="wlane-spawn-btn"
+        loading={limitBusy}
+        onClick={() => void commitLimit()}
+        data-tooltip={t("workerDock.limitHint")}
+      >
+        {t("workerDock.limitApply")}
+      </Button>
       <Select
         ariaLabel={t("workerDock.engine")}
         size="sm"

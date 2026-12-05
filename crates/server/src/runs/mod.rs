@@ -6413,6 +6413,20 @@ async fn control_run_inner(
                 Err(error)=>return(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":{"code":"run.control.freeze_failed","message":error},"command_id":command_id,"status":"unknown"}))).into_response(),
             }
         }
+        "set_worker_limit" => {
+            let Some(limit) = body["max_workers"].as_u64().filter(|limit| *limit >= 1) else {
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
+                    "error": {"code":"run.control.invalid_worker_limit","message":"max_workers must be a positive integer"},
+                    "command_id": command_id,
+                    "status": "unknown",
+                }))).into_response();
+            };
+            // The CTF coordinator re-reads this every tick, so the pool grows on the
+            // next dispatch and stops refilling immediately when it shrinks.
+            run_doc["max_workers"] = json!(limit);
+            effect_observed = true;
+            context_effect = json!({"kind": "worker_limit_changed", "max_workers": limit});
+        }
         "pause" => {
             run_doc["control_mode"]=json!("quiesced");
             handle.paused.store(true, Ordering::SeqCst);
@@ -7700,7 +7714,19 @@ pub(crate) async fn put_retention(
 
 pub fn local_run_detail(state: &AppState, run_id: &str) -> Option<Value> {
     let run = state.store.get("runs", run_id).ok().flatten()?;
-    Some(project_run_summary(state, run))
+    // Live Worker concurrency: the run override wins, then the launch configuration.
+    let limit = run["max_workers"]
+        .as_u64()
+        .filter(|limit| *limit >= 1)
+        .or_else(|| {
+            run["effective_configuration"]["max_workers"]
+                .as_u64()
+                .filter(|limit| *limit >= 1)
+        })
+        .unwrap_or(3);
+    let mut detail = project_run_summary(state, run);
+    detail["max_workers"] = json!(limit);
+    Some(detail)
 }
 
 pub fn local_run_history(state: &AppState, run_id: &str, before: u64, limit: usize) -> Value {

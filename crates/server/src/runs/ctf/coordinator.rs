@@ -213,6 +213,37 @@ fn planning_trigger_for(graph: &SharedGraph, after: i64) -> Option<&'static str>
     ctf_planner::planning_trigger(&graph.events_since(after), after)
 }
 
+/// Worker concurrency in effect for this tick.
+///
+/// A per-run override (`runs.max_workers`, set by the `set_worker_limit` control
+/// action) wins over the launch configuration, so the pool can be resized while
+/// the Run is going. There is no built-in ceiling: node admission
+/// (`runner_resources`) still decides how many of these actually start.
+fn worker_limit(run_doc: &Value, settings: &Value) -> usize {
+    let positive = |value: &Value| value.as_u64().filter(|limit| *limit >= 1);
+    positive(&run_doc["max_workers"])
+        .or_else(|| positive(&settings["max_workers"]))
+        .map(|limit| limit as usize)
+        .unwrap_or(3)
+}
+
+/// Ordinary-role capacity for the current seat pool, bounded by `cap`.
+fn ordinary_capacity_for(
+    seats: &[WorkerSpec],
+    settings: &Value,
+    cap: usize,
+) -> usize {
+    let mut counted = HashSet::new();
+    seats
+        .iter()
+        .filter(|seat| counted.insert(seat.profile_id.clone()))
+        .filter(|seat| worker::profile_allows_role(&seat.profile, "explore", settings))
+        .map(|seat| worker::profile_role_capacity(&seat.profile, "explore", settings, cap))
+        .sum::<usize>()
+        .min(cap)
+        .max(1)
+}
+
 pub(super) async fn run(
     state: Arc<AppState>,
     run_id: String,
@@ -234,32 +265,12 @@ pub(super) async fn run(
             return;
         }
     };
-    let unlimited_workers = worker_settings["max_workers"].as_u64() == Some(0);
     let mut template_profiles = HashSet::new();
     let seat_templates: Vec<_> = seats
         .iter()
         .filter(|seat| template_profiles.insert(seat.profile_id.clone()))
         .cloned()
         .collect();
-    let mut counted_profiles = HashSet::new();
-    let ordinary_capacity: usize = if unlimited_workers {
-        usize::MAX
-    } else {
-        seats
-            .iter()
-            .filter(|seat| counted_profiles.insert(seat.profile_id.clone()))
-            .filter(|seat| worker::profile_allows_role(&seat.profile, "explore", &worker_settings))
-            .map(|seat| {
-                worker::profile_role_capacity(
-                    &seat.profile,
-                    "explore",
-                    &worker_settings,
-                    seats.len(),
-                )
-            })
-            .sum::<usize>()
-            .min(seats.len())
-    };
     let Ok(graph) = SharedGraph::open(&state, &run_id) else {
         mark_run_finished(
             &state,
@@ -405,6 +416,9 @@ pub(super) async fn run(
             .ok()
             .flatten()
             .unwrap_or_else(|| json!({}));
+        // Re-read every tick so an operator can resize the pool mid-Run.
+        let cap = worker_limit(&run_doc, &worker_settings);
+        let ordinary_capacity = ordinary_capacity_for(&seats, &worker_settings, cap);
         let solved_now = run_doc["solved"].as_bool().unwrap_or(false)
             || run_doc["status"].as_str() == Some("solved");
         if solved_now {
@@ -1205,11 +1219,9 @@ pub(super) async fn run(
                         )
                     })
                     .count();
-                let requested = if unlimited_workers {
-                    usize::MAX
-                } else {
-                    (ordinary_capacity.max(4).saturating_sub(queued)).max(2)
-                };
+                // Keep the planner a few Steps ahead of the pool so a freed seat
+                // can be refilled on the next tick.
+                let requested = (ordinary_capacity.max(4).saturating_sub(queued)).max(2);
                 emit_event(
                     &state,
                     &run_id,
@@ -1313,8 +1325,12 @@ pub(super) async fn run(
         // Python CTF uses Decide/Challenger, never automatic Review workers.
 
         let open_now = graph.open_dispatchable_intents();
-        if unlimited_workers && !seat_templates.is_empty() {
-            let needed = active_assignments.len() + open_now.len() + usize::from(false);
+        if !seat_templates.is_empty() {
+            // Grow the seat pool on demand, never past the concurrency target.
+            // Seats are only identities here (the Worker label itself comes from
+            // `allocate_worker_label`), so a shrinking target just stops refilling
+            // and the surplus Workers finish their current Step.
+            let needed = (active_assignments.len() + open_now.len()).min(cap);
             while seats.len() < needed {
                 let mut seat = seat_templates[seats.len() % seat_templates.len()].clone();
                 let number = seats
@@ -1344,7 +1360,7 @@ pub(super) async fn run(
             if worker_budget > 0 && spawned_total >= worker_budget {
                 break;
             }
-            if busy_solvers.len() >= seats.len() {
+            if busy_solvers.len() >= cap {
                 break;
             }
             let iid = intent_row["intent_id"].as_str().unwrap_or("").to_owned();
@@ -1361,7 +1377,7 @@ pub(super) async fn run(
                 + usize::from(false);
             let global_role_capacity = match role {
                 "review" | "verifier" => {
-                    worker::global_role_capacity(role, &worker_settings, seats.len())
+                    worker::global_role_capacity(role, &worker_settings, cap)
                 }
                 _ => ordinary_capacity.max(1),
             };
@@ -1395,7 +1411,7 @@ pub(super) async fn run(
                                 &seat.profile,
                                 role,
                                 &worker_settings,
-                                seats.len(),
+                                cap,
                             )
                 },
             ) else {
@@ -1653,4 +1669,22 @@ async fn finalize_coordinator(
         &terminal_reason,
         None,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_limit_prefers_the_run_override_over_launch_settings() {
+        let settings = json!({"max_workers": 3});
+        assert_eq!(worker_limit(&json!({}), &settings), 3);
+        assert_eq!(worker_limit(&json!({"max_workers": 6}), &settings), 6);
+        // A Run launched before the ceiling was removed keeps its own value until
+        // the operator raises it, and there is no upper clamp left.
+        assert_eq!(worker_limit(&json!({"max_workers": 24}), &settings), 24);
+        // Never zero: a pool without seats would stall the coordinator.
+        assert_eq!(worker_limit(&json!({"max_workers": 0}), &settings), 3);
+        assert_eq!(worker_limit(&json!({}), &json!({"max_workers": 0})), 3);
+    }
 }

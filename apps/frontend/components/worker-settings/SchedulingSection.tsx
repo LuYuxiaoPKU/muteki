@@ -8,13 +8,13 @@ import type { WorkerSettings } from "@/lib/useRun";
 export const CTF_AUTO_CONCURRENCY = 3;
 
 export type SchedulingPatch = Partial<{
-  maxTotal: number; wallClock: number; costBudget: number;
+  maxTotal: number; wallClock: number; costBudget: number; maxConcurrency: number;
 }>;
 
 const toInt = (next: string, min: number) => Math.max(min, Math.floor(Number(next)) || min);
 
 export function SchedulingSection({
-  config, mode = "ctf", maxTotal, wallClock, costBudget, maxWorkers, onChange,
+  config, mode = "ctf", maxTotal, wallClock, costBudget, maxWorkers, maxConcurrency = CTF_AUTO_CONCURRENCY, onChange,
 }: {
   config: WorkerSettings;
   mode?: "ctf" | "pentest";
@@ -22,11 +22,13 @@ export function SchedulingSection({
   wallClock: number;
   costBudget: number;
   maxWorkers: number;
+  maxConcurrency?: number;
   onChange: (patch: SchedulingPatch) => void;
 }) {
   const pentest = mode === "pentest";
   const rosterCap = Math.max(0, maxWorkers);
-  const concurrent = pentest ? rosterCap : Math.min(rosterCap, CTF_AUTO_CONCURRENCY);
+  const limit = Math.max(1, maxConcurrency);
+  const concurrent = pentest ? rosterCap : Math.min(rosterCap, limit);
   const overrides = Object.keys(config.overrides || {}).length;
 
   return (
@@ -35,7 +37,7 @@ export function SchedulingSection({
         {rosterCap ? (
           <>
             <span>单个任务最多同时运行 <strong className="font-semibold text-cx-fg tabular-nums">{concurrent}</strong> 个 Worker</span>
-            <span className="text-cx-fg-3">· {pentest ? "等于启用 Worker 的并发上限之和" : `取阵容容量 ${rosterCap} 与自动调度上限 ${CTF_AUTO_CONCURRENCY} 的较小值`}</span>
+            <span className="text-cx-fg-3">· {pentest ? "等于启用 Worker 的并发上限之和" : `取阵容容量 ${rosterCap} 与并发上限 ${limit} 的较小值`}</span>
             <span className="basis-full text-cx-fg-3">
               所有任务还共用执行节点的并发上限，节点满载时新 Worker 会排队等待；在
               <a href="?section=nodes" className="mx-0.5 text-cx-accent underline-offset-2 hover:underline">执行节点</a>
@@ -50,6 +52,19 @@ export function SchedulingSection({
           </span>
         )}
       </div>
+
+      {pentest ? null : (
+        <SettingsSection
+          title="并发调度"
+          actions={<Badge>默认 {CTF_AUTO_CONCURRENCY}</Badge>}
+        >
+          <SettingsRow
+            title="并发 Worker 上限"
+            description="单个任务同时运行的 Worker 数；运行中也能在协作页调整，调小会让现有 Worker 跑完当前 Step 后自然退场"
+            control={<NumberField ariaLabel="并发 Worker 上限" min={1} value={limit} onChange={(next) => onChange({ maxConcurrency: toInt(next, 1) })} />}
+          />
+        </SettingsSection>
+      )}
 
       <SettingsSection title="运行预算" actions={<Badge>0 = 不限</Badge>}>
         <SettingsRow

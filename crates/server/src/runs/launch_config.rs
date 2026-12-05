@@ -167,7 +167,9 @@ pub(super) fn resolve(state:&AppState,run_id:&str,run:&Value,request:&Value,chal
         let resolved=config[key].clone();config["stage_policy"][section][key]=resolved;
     }
     config["cold_start"]=json!(!continuing && request["cold_start"]!=false);
-    if mode=="ctf"{config["max_workers"]=json!(config["max_workers"].as_u64().unwrap_or(3).min(3).max(1));}
+    // CTF defaults to 3 concurrent Workers, but the ceiling is an operator setting:
+    // the Run page can resize it live through the `set_worker_limit` control action.
+    if mode=="ctf"{config["max_workers"]=json!(config["max_workers"].as_u64().unwrap_or(3).max(1));}
     if !config["max_workers"].as_u64().is_some_and(|n|n>0){return Err("max_workers must be a positive integer".into());}
     container_exec::resolve_worker_resource_limits(Some(&config))?;
     if request.get("execution_budget").is_none(){config.as_object_mut().unwrap().remove("execution_budget");}

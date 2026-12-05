@@ -37,6 +37,7 @@ const ACTIONS: &[&str] = &[
     "expire_context",
     "spawn_worker",
     "cancel_worker",
+    "set_worker_limit",
     "interrupt_turn",
     "interrupt",
     "continue",
@@ -55,6 +56,7 @@ const RUN_ACTIONS: &[&str] = &[
     "interrupt_turn",
     "interrupt",
     "continue",
+    "set_worker_limit",
 ];
 const TERMINATED: &[&str] = &[
     "ask",

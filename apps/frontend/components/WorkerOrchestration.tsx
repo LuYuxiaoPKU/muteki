@@ -38,7 +38,7 @@ import { AgentVersionSupportSection } from "@/components/worker-settings/AgentVe
 import { RuntimeSection } from "@/components/worker-settings/RuntimeSection";
 import { LocalPiSection } from "@/components/worker-settings/LocalPiSection";
 import { ExecutionGuardrailSection } from "@/components/worker-settings/ExecutionGuardrailSection";
-import { SchedulingSection } from "@/components/worker-settings/SchedulingSection";
+import { CTF_AUTO_CONCURRENCY, SchedulingSection } from "@/components/worker-settings/SchedulingSection";
 import { NodesSection } from "@/components/worker-settings/NodesSection";
 import { QUOTA_FIELDS, type WorkerQuotas } from "@/components/worker-settings/RuntimeSection";
 import { useAgentVersionPolicy, workerVersionIssue, type PolicyModeId } from "@/lib/agentVersionPolicy";
@@ -79,6 +79,7 @@ type WorkerDraftSnapshot = {
   ociRuntime: string;
   quotas: WorkerQuotas;
   maxTotal: number;
+  maxConcurrency: number;
   wallClock: number;
   costBudget: number;
   llmProfiles: WorkerSettings["llm_profiles"];
@@ -342,6 +343,7 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
   const [imageLoading, setImageLoading] = useState(false);
   const [pullingImage, setPullingImage] = useState(false);
   const [maxTotal, setMaxTotal] = useState(0);
+  const [maxConcurrency, setMaxConcurrency] = useState(CTF_AUTO_CONCURRENCY);
   const [wallClock, setWallClock] = useState(0);
   const [costBudget, setCostBudget] = useState(0);
   const [llmProfiles, setLlmProfiles] = useState<WorkerSettings["llm_profiles"]>(DEFAULT_LLM_PROFILES);
@@ -370,10 +372,11 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
     ociRuntime,
     quotas,
     maxTotal,
+    maxConcurrency,
     wallClock,
     costBudget,
     llmProfiles,
-  }), [backend, containerScope, costBudget, llmProfiles, maxTotal, network, nodeId, ociRuntime, quotas,
+  }), [backend, containerScope, costBudget, llmProfiles, maxConcurrency, maxTotal, network, nodeId, ociRuntime, quotas,
     review, seats, verifier, wallClock]);
   const currentDraftSignatureRef = useRef(currentDraftSignature);
   currentDraftSignatureRef.current = currentDraftSignature;
@@ -485,6 +488,7 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
         ociRuntime: cfg.worker_oci_runtime || "",
         quotas: quotasOf(cfg),
         maxTotal: cfg.max_total_workers,
+        maxConcurrency: cfg.max_workers || CTF_AUTO_CONCURRENCY,
         wallClock: cfg.wall_clock_budget,
         costBudget: cfg.cost_budget_usd,
         llmProfiles: cfg.llm_profiles,
@@ -983,7 +987,7 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
       saved = await putWorkerSettings({
       seats: normalizedSeats,
       engines: refs,
-      max_workers: Math.max(1, maxWorkers),
+      max_workers: Math.max(1, activeMode === "pentest" ? maxWorkers : maxConcurrency),
       worker_backend: backend,
       worker_node_id: backend === "container" ? nodeId : "local",
       worker_network: network,
@@ -1027,6 +1031,7 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
       ociRuntime: saved.worker_oci_runtime || "",
       quotas: quotasOf(saved),
       maxTotal: saved.max_total_workers,
+      maxConcurrency: saved.max_workers || CTF_AUTO_CONCURRENCY,
       wallClock: saved.wall_clock_budget,
       costBudget: saved.cost_budget_usd,
       llmProfiles: saved.llm_profiles,
@@ -1048,6 +1053,7 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
       setNetworkError(saved.network_error || "");
       setContainerScope(savedDraft.containerScope);
       setMaxTotal(savedDraft.maxTotal);
+      setMaxConcurrency(savedDraft.maxConcurrency);
       setWallClock(savedDraft.wallClock);
       setCostBudget(savedDraft.costBudget);
       setLlmProfiles(savedDraft.llmProfiles);
@@ -1306,7 +1312,7 @@ export function WorkerOrchestration({ defaultReturnTo = "/", navigation }: { def
               onQuota={(key, value) => { setQuotas((current) => ({ ...current, [key]: value })); markDirty(); }} onOpenNodes={() => selectSection("nodes")}
               onBackend={(next) => { setBackend(next); if (next === "local") setNodeId("local"); setTestResults({}); markDirty(); if (next === "container" && !imageStatus) void refreshImage(); }} onNetwork={(next) => { setNetwork(next); setTestResults({}); markDirty(); }} onContainerScope={(next) => { setContainerScope(next); markDirty(); }} onRefreshImage={() => void refreshImage()} onPullImage={() => void pullImage()} /></SectionFrame>
                 : section === "nodes" ? <SectionFrame><NodesSection selectedNodeId={backend === "container" ? nodeId : "local"} onNodesChanged={setRunnerNodes} /></SectionFrame>
-                : section === "scheduling" ? <SectionFrame><SchedulingSection config={config} mode={activeMode} maxTotal={maxTotal} wallClock={wallClock} costBudget={costBudget} maxWorkers={maxWorkers} onChange={(patch) => { if (patch.maxTotal !== undefined) setMaxTotal(patch.maxTotal); if (patch.wallClock !== undefined) setWallClock(patch.wallClock); if (patch.costBudget !== undefined) setCostBudget(patch.costBudget); markDirty(); }} /></SectionFrame>
+                : section === "scheduling" ? <SectionFrame><SchedulingSection config={config} mode={activeMode} maxTotal={maxTotal} wallClock={wallClock} costBudget={costBudget} maxWorkers={maxWorkers} maxConcurrency={maxConcurrency} onChange={(patch) => { if (patch.maxTotal !== undefined) setMaxTotal(patch.maxTotal); if (patch.wallClock !== undefined) setWallClock(patch.wallClock); if (patch.costBudget !== undefined) setCostBudget(patch.costBudget); if (patch.maxConcurrency !== undefined) setMaxConcurrency(patch.maxConcurrency); markDirty(); }} /></SectionFrame>
                   : section === "models" ? <SectionFrame><ModelsSection value={llmProfiles} endpoints={modelEndpoints} onChange={(next) => { setLlmProfiles(next); markDirty(); }} onEndpointSaved={(endpoint) => setModelEndpoints((current) => [...current.filter((item) => item.id !== endpoint.id), endpoint])} /></SectionFrame>
                     : <RetentionSettings wide mode={pathname.startsWith("/pentest") ? "pentest" : "ctf"} />}
         </div>

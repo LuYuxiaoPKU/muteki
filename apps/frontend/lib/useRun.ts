@@ -2149,6 +2149,49 @@ export async function killWorker(runId: string, solverId: string): Promise<boole
   }
 }
 
+/** Resize the live Worker pool. Shrinking lets in-flight Workers finish first. */
+export async function setWorkerLimit(runId: string, maxWorkers: number): Promise<boolean> {
+  const limit = Math.max(1, Math.floor(maxWorkers));
+  try {
+    const r = await apiFetch(`/api/runs/${runId}/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "global", action: "set_worker_limit", max_workers: limit }),
+    });
+    const j = await r.json().catch(() => ({}));
+    return r.ok && j.ok !== false;
+  } catch {
+    return false;
+  }
+}
+
+/** Current concurrency limit for a Run, and a setter that reports success. */
+export function useWorkerLimit(runId: string) {
+  const [limit, setLimit] = useState<number | null>(null);
+  useEffect(() => {
+    if (!runId) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const r = await apiFetch(`/api/runs/${runId}`);
+        const j: any = await r.json().catch(() => ({}));
+        const value = (j?.run ?? j)?.max_workers;
+        if (alive && typeof value === "number") setLimit(value);
+      } catch {
+        /* keep the previous value */
+      }
+    };
+    void load();
+    return () => { alive = false; };
+  }, [runId]);
+  const apply = useCallback(async (next: number) => {
+    const ok = await setWorkerLimit(runId, next);
+    if (ok) setLimit(Math.max(1, Math.floor(next)));
+    return ok;
+  }, [runId]);
+  return { limit, apply };
+}
+
 export type ExecutionGuardrailFailPolicy = "fail_closed_ask" | "fail_closed_deny";
 
 export interface ExecutionGuardrailProbeResult {
