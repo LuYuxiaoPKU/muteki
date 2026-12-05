@@ -855,6 +855,12 @@ impl Store {
             row.get(0)
         })
     }
+    pub fn root_dir(&self) -> Option<&Path> {
+        self.db_path
+            .as_deref()
+            .and_then(|path| path.parent())
+            .filter(|parent| !parent.as_os_str().is_empty())
+    }
     pub(crate) fn pricing_fingerprint(
         &self,
         live_col: &str,
