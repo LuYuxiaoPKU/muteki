@@ -88,8 +88,26 @@ fn settle_reservation(store:&crate::store::Store,row:&mut Value)->Result<(),Stri
     }else{false};
     row["status"]=json!(if pending{"detached"}else{"released"});
     row["settled_at"]=json!(chrono::Utc::now().to_rfc3339());
-    store.put(DISPATCHES,row["id"].as_str().ok_or("Reservation ID missing")?,row).map_err(|e|e.to_string())
+    let settled=store.put(DISPATCHES,row["id"].as_str().ok_or("Reservation ID missing")?,row).map_err(|e|e.to_string());
+    notify_capacity();
+    settled
 }
+/// Admission epoch. Queued Workers wait on this counter rather than re-sampling
+/// the store every second: a released slot wakes them within microseconds, and a
+/// queue that is simply waiting costs no timers. A watch channel (not a Notify)
+/// keeps the version, so a wakeup raised between a failed `try_admit` and the
+/// wait cannot be lost.
+fn capacity_epoch()->&'static tokio::sync::watch::Sender<u64>{
+    static EPOCH:std::sync::OnceLock<tokio::sync::watch::Sender<u64>>=std::sync::OnceLock::new();
+    EPOCH.get_or_init(||tokio::sync::watch::channel(0).0)
+}
+pub(crate) fn notify_capacity(){
+    capacity_epoch().send_modify(|epoch|*epoch=epoch.wrapping_add(1));
+}
+pub(crate) fn capacity_epoch_rx()->tokio::sync::watch::Receiver<u64>{capacity_epoch().subscribe()}
+/// Backstop for capacity changes the epoch does not see (another process
+/// editing the same store, a detached reservation expiring).
+pub(crate) const ADMISSION_FALLBACK: Duration = Duration::from_secs(5);
 fn pending_settlements()->&'static std::sync::Mutex<std::collections::HashMap<String,crate::store::Store>> {
     static PENDING:std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String,crate::store::Store>>>=std::sync::OnceLock::new();
     PENDING.get_or_init(Default::default)
@@ -248,6 +266,7 @@ pub async fn admit_wait(state:&AppState,container:&str,worker:&str,node:&str,wai
     let deadline=tokio::time::Instant::now()+wait;
     let mut recommendation:Option<(Recommendation,tokio::time::Instant)>=None;
     let mut announced=false;
+    let mut capacity=capacity_epoch_rx();
     loop{
         if recommendation.as_ref().is_none_or(|(_,at)|at.elapsed()>=Duration::from_secs(10)){
             let snapshot=tokio::time::timeout_at(deadline,snapshot_node(state,node)).await.map_err(|_|"Timed out waiting for node capacity".to_owned())?;
@@ -255,8 +274,15 @@ pub async fn admit_wait(state:&AppState,container:&str,worker:&str,node:&str,wai
         }
         if reservation.try_admit(state,&recommendation.as_ref().unwrap().0)?{return Ok(reservation);}
         if !announced{announced=true;queued();}
-        if tokio::time::Instant::now()>=deadline{return Err("Timed out waiting for node capacity".into());}
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now=tokio::time::Instant::now();
+        if now>=deadline{return Err("Timed out waiting for node capacity".into());}
+        let resume=(now+ADMISSION_FALLBACK)
+            .min(recommendation.as_ref().unwrap().1+Duration::from_secs(10))
+            .min(deadline);
+        tokio::select!{
+            _=capacity.changed()=>{},
+            _=tokio::time::sleep_until(resume)=>{},
+        }
     }
 }
 
@@ -340,6 +366,7 @@ pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Reply {
 pub(crate) async fn update(State(state): State<Arc<AppState>>, Json(policy): Json<Policy>) -> Reply {
     policy.validate().map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":e}))))?;
     state.store.put("runner_resource_policies", "local", &serde_json::to_value(&policy).map_err(failure)?).map_err(failure)?;
+    notify_capacity();
     Ok(Json(json!({"node_id":"local","policy":policy})))
 }
 #[derive(Deserialize)]
@@ -359,6 +386,7 @@ pub(crate) async fn update_priority(State(state): State<Arc<AppState>>, Path(id)
         state.store.put(DISPATCHES, &id, &row).map_err(failure)?;
         Ok(row)
     }).map_err(failure)??;
+    notify_capacity();
     Ok(Json(result))
 }
 

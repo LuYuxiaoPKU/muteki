@@ -721,6 +721,8 @@ async fn cancel_decide_dropped_workers(
                     Ok(Ok(true)))
         } else if let Some(cancel) = host_cancel {
             cancel.store(true, Ordering::SeqCst);
+            // Wake the Worker if it is still queued for admission.
+            crate::runner_resources::notify_capacity();
             if let Some(worker) = state.runs.unregister_worker(run_id, &solver) {
                 state.agents.close(&worker.thread_id).await;
             }

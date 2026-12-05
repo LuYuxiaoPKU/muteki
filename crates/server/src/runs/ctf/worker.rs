@@ -1245,21 +1245,13 @@ pub(super) async fn execute_worker_task(
         intent_id,
         generation,
     );
-    let previous = run::read_jsonl_events(&state, &run_id);
-    let anchor = previous.iter().rposition(|event| {
-        matches!(
-            event["event_type"].as_str(),
-            Some("run.started" | "run.reopened")
-        ) && event["payload"]["execution_generation"] == generation
-    });
-    let prior = &previous[anchor.map_or(0, |index| index + 1)..];
 
     if finalize_on_exit {
         emit_start_event_once(
             &state,
             &run_id,
             None,
-            prior,
+            generation,
             "blackboard.delta",
             json!({
                 "kind": "intent_proposed",
@@ -1273,7 +1265,7 @@ pub(super) async fn execute_worker_task(
         &state,
         &run_id,
         Some(&solver_id),
-        prior,
+        generation,
         "blackboard.delta",
         json!({
             "kind": "intent_claimed",
@@ -1285,7 +1277,7 @@ pub(super) async fn execute_worker_task(
         &state,
         &run_id,
         Some(&solver_id),
-        prior,
+        generation,
         "blackboard.delta",
         json!({
             "kind": "worker_spawned",
@@ -1301,7 +1293,7 @@ pub(super) async fn execute_worker_task(
         &state,
         &run_id,
         Some(&solver_id),
-        prior,
+        generation,
         "worker.lifecycle",
         json!({
             "phase": "spawned",
@@ -1332,7 +1324,7 @@ pub(super) async fn execute_worker_task(
         &state,
         &run_id,
         Some(&solver_id),
-        prior,
+        generation,
         "worker.status",
         json!({
             "online": true,
@@ -1464,7 +1456,7 @@ pub(super) async fn execute_worker_task(
         &state,
         &run_id,
         Some(&solver_id),
-        prior,
+        generation,
         "worker.prompt",
         json!({
             "prompt_id": prompt_id,

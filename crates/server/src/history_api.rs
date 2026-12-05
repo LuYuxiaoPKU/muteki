@@ -29,6 +29,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/runs/{id}", get(run_detail))
         .route("/api/runs/{id}/events", get(run_events))
+        .route("/api/runs/{id}/events/compact", post(compact_events))
         .route("/api/runs/{id}/events/history", get(run_history))
         .route("/api/runs/{id}/graph/export", get(graph_export))
         .route("/api/runs/{id}/pentest-report", get(pentest_report))
@@ -295,6 +296,17 @@ fn sse(name: &str, id: Option<u64>, value: &Value) -> String {
         value
     )
 }
+/// Ops action: fold a finished Run's streamed deltas into one line each and
+/// rewrite `events.jsonl`. Refuses while the Run is live.
+async fn compact_events(State(s): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let state = s.clone();
+    match tokio::task::spawn_blocking(move || crate::runs::compact_run_events(&state, &id)).await {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => response(Err(anyhow::anyhow!(error))),
+        Err(error) => response(Err(anyhow::anyhow!(error.to_string()))),
+    }
+}
+
 async fn run_events(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,

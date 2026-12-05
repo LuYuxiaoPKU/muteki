@@ -395,6 +395,7 @@ async fn acquire_node_reservation(
             .expect("resource snapshot schema");
     let mut announced = false;
     let mut recommendation_at = tokio::time::Instant::now();
+    let mut capacity = crate::runner_resources::capacity_epoch_rx();
     loop {
         if host_cancel.load(Ordering::SeqCst) {
             canceled();
@@ -436,8 +437,11 @@ async fn acquire_node_reservation(
             );
             announced = true;
         }
+        let resume = (tokio::time::Instant::now() + crate::runner_resources::ADMISSION_FALLBACK)
+            .min(recommendation_at + Duration::from_secs(10));
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+            _ = capacity.changed() => {},
+            _ = tokio::time::sleep_until(resume) => {},
             request = async { match &mut *cancel_rx { Some(rx) => rx.await, None => std::future::pending().await } }, if cancel_rx.is_some() => {
                 if let Ok(receipt) = request { let _ = receipt.send(true); }
                 canceled();
@@ -519,19 +523,22 @@ fn emit_start_event_once(
     state: &AppState,
     run_id: &str,
     solver_id: Option<&str>,
-    prior: &[Value],
+    generation: u64,
     event_type: &str,
     payload: Value,
 ) {
-    let repeated = prior.iter().any(|event| {
-        event["event_type"] == event_type
-            && event["solver_id"].as_str() == solver_id
-            && event["payload"]["intent_id"] == payload["intent_id"]
-            && event["payload"]["kind"] == payload["kind"]
-            && event["payload"]["phase"] == payload["phase"]
-    });
-    if !repeated {
-        emit_event(state, run_id, solver_id, event_type, payload);
+    let key = super::spawn_marker_key(event_type, solver_id, &payload);
+    let slot = super::spawn_markers(state, run_id, generation);
+    let mut guard = slot.as_ref().map(|slot| slot.lock().unwrap());
+    if let Some(markers) = guard.as_ref()
+        && markers.seen.contains(&key)
+    {
+        return;
+    }
+    emit_event(state, run_id, solver_id, event_type, payload);
+    if let Some(markers) = guard.as_mut() {
+        markers.generation = generation;
+        markers.seen.insert(key);
     }
 }
 

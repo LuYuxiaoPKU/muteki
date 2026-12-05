@@ -148,13 +148,13 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::AsyncWriteExt,
@@ -224,11 +224,68 @@ struct PendingRunDelta {
     kind: Option<String>,
 }
 
+/// Buffered append sink for a run's `events.jsonl`.
+///
+/// Events arrive in bursts: `reasoning.delta` alone is ~80% of the rows at
+/// ~200 bytes each, so one `write` per event spends most of its time in
+/// syscalls. Buffering up to [`EVENT_SINK_BYTES`] (or [`EVENT_SINK_AGE`])
+/// collapses a burst into one `write_all`; the maintenance tick in
+/// `engine.rs` flushes the remainder every second and `Drop` flushes on
+/// handle teardown.
+const EVENT_SINK_BYTES: usize = 16 * 1024;
+const EVENT_SINK_AGE: Duration = Duration::from_millis(250);
+
+struct EventSink {
+    file: fs::File,
+    buf: Vec<u8>,
+    last_flush: Instant,
+}
+
+impl EventSink {
+    fn new(file: fs::File) -> Self {
+        Self { file, buf: Vec::with_capacity(EVENT_SINK_BYTES), last_flush: Instant::now() }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.buf.extend_from_slice(bytes);
+        if self.buf.len() >= EVENT_SINK_BYTES || self.last_flush.elapsed() >= EVENT_SINK_AGE {
+            self.flush()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            self.last_flush = Instant::now();
+            return Ok(());
+        }
+        let result = self.file.write_all(&self.buf);
+        if result.is_ok() {
+            self.buf.clear();
+        }
+        self.last_flush = Instant::now();
+        result
+    }
+
+    /// Hand back anything not yet on disk, so a failing sink can be replaced
+    /// without dropping the events it was still holding.
+    fn take_buffered(&mut self) -> Vec<u8> {
+        std::mem::replace(&mut self.buf, Vec::with_capacity(EVENT_SINK_BYTES))
+    }
+}
+
+impl Drop for EventSink {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
 pub struct RunHandle {
     pub bus: broadcast::Sender<Value>,
     pub seq: AtomicU64,
     event_file_lock: Mutex<()>,
-    event_file: Mutex<Option<fs::File>>,
+    event_file: Mutex<Option<EventSink>>,
     pending_delta: Mutex<Option<PendingRunDelta>>,
     terminal_publication: Mutex<()>,
     progress_lock: Mutex<()>,
@@ -256,6 +313,8 @@ pub struct RunHandle {
     pub cost_usage: Mutex<RunCostUsage>,
     context_read_bytes: Mutex<HashMap<String, usize>>,
     clock_cursor: Mutex<ClockCursor>,
+    /// Per-generation Worker-spawn markers; see [`spawn_markers`].
+    spawn_markers: Mutex<Option<SpawnMarkerSlot>>,
     execution_owner: Mutex<Option<fs::File>>,
     pub guard_eval_lock: tokio::sync::Mutex<()>,
     pub guard_notify: tokio::sync::Notify,
@@ -345,6 +404,7 @@ impl Default for RunHandle {
             cost_usage: Mutex::new(RunCostUsage::default()),
             context_read_bytes: Mutex::new(HashMap::new()),
             clock_cursor: Mutex::new(ClockCursor::default()),
+            spawn_markers: Mutex::new(None),
             execution_owner: Mutex::new(None),
             guard_eval_lock: tokio::sync::Mutex::new(()),
             guard_notify: tokio::sync::Notify::new(),
@@ -675,6 +735,8 @@ impl RunRegistry {
                 }
             } else if let Some(cancel) = &worker.host_cancel {
                 cancel.store(true, Ordering::SeqCst);
+                // Wake the Worker if it is still queued for admission.
+                crate::runner_resources::notify_capacity();
                 true
             } else {
                 false
@@ -1335,6 +1397,99 @@ fn event_clocks(events: impl Iterator<Item = Value>) -> (u64, u64) {
     })
 }
 
+/// Marker keys already emitted since the last `run.started`/`run.reopened` of a
+/// generation, for the events a Worker spawn writes at most once.
+///
+/// Each spawn used to re-read the whole `events.jsonl` to answer "was this
+/// marker already written?". At run-0021's size that is 78 MB parsed into
+/// `Value`s — gigabytes of transient allocation — per spawn, and there are
+/// dozens of spawns per Run. The first spawn of a generation scans once and
+/// projects only these keys; later ones consult the set instead.
+#[derive(Default)]
+pub(crate) struct SpawnMarkerState {
+    pub generation: u64,
+    pub seen: HashSet<String>,
+}
+
+pub(crate) type SpawnMarkerSlot = Arc<Mutex<SpawnMarkerState>>;
+
+/// The dedupe key `emit_start_event_once` compares: event type, writer, and the
+/// three payload fields its predicate uses.
+pub(crate) fn spawn_marker_key(
+    event_type: &str,
+    solver_id: Option<&str>,
+    payload: &Value,
+) -> String {
+    fn field(payload: &Value, key: &str) -> String {
+        match payload.get(key) {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(other) => other.to_string(),
+        }
+    }
+    format!(
+        "{event_type}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+        solver_id.unwrap_or(""),
+        field(payload, "intent_id"),
+        field(payload, "kind"),
+        field(payload, "phase")
+    )
+}
+
+/// Events whose markers a Worker spawn dedupes against.
+fn carries_spawn_marker(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "blackboard.delta" | "worker.lifecycle" | "worker.status" | "worker.prompt"
+    )
+}
+
+fn scan_spawn_markers(state: &AppState, run_id: &str, generation: u64) -> SpawnMarkerState {
+    let mut markers = SpawnMarkerState {
+        generation,
+        seen: HashSet::new(),
+    };
+    let _ = flush_run_events(state, run_id);
+    for event in read_jsonl_event_iter(state, run_id) {
+        let event_type = event["event_type"].as_str().unwrap_or("");
+        if matches!(event_type, "run.started" | "run.reopened")
+            && event["payload"]["execution_generation"].as_u64() == Some(generation)
+        {
+            markers.seen.clear();
+            continue;
+        }
+        if carries_spawn_marker(event_type) {
+            markers.seen.insert(spawn_marker_key(
+                event_type,
+                event["solver_id"].as_str(),
+                &event["payload"],
+            ));
+        }
+    }
+    markers
+}
+
+/// Marker set for `generation`, built on first use and kept on the Run handle.
+/// `None` when the Run has no live handle, in which case the caller emits
+/// without deduping.
+pub(crate) fn spawn_markers(
+    state: &AppState,
+    run_id: &str,
+    generation: u64,
+) -> Option<SpawnMarkerSlot> {
+    let handle = state.runs.existing_handle(run_id)?;
+    let mut slot = handle.spawn_markers.lock().unwrap();
+    let stale = slot
+        .as_ref()
+        .is_none_or(|markers| markers.lock().unwrap().generation != generation);
+    if stale {
+        *slot = Some(Arc::new(Mutex::new(scan_spawn_markers(
+            state, run_id, generation,
+        ))));
+    }
+    slot.clone()
+}
+
 fn read_jsonl_clocks_cached(
     state: &AppState,
     run_id: &str,
@@ -1714,14 +1869,23 @@ fn append_run_event_line(
         let mut cached = handle.event_file.lock().unwrap();
         if cached.is_none() {
             if let Ok(file) = OpenOptions::new().create(true).append(true).open(&jsonl_path) {
-                *cached = Some(file);
+                *cached = Some(EventSink::new(file));
             }
         }
-        if let Some(file) = cached.as_mut() {
-            if file.write_all(line.as_bytes()).is_ok() {
-                return true;
+        if let Some(sink) = cached.as_mut() {
+            match sink.write(line.as_bytes()) {
+                Ok(()) => return true,
+                Err(_) => {
+                    // `carry` already includes the line we just appended.
+                    let carry = sink.take_buffered();
+                    *cached = None;
+                    return OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&jsonl_path)
+                        .is_ok_and(|mut file| file.write_all(&carry).is_ok());
+                }
             }
-            *cached = None;
         }
     }
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(jsonl_path) else {
@@ -1737,7 +1901,7 @@ fn flush_run_events_locked(
     _file_guard: &std::sync::MutexGuard<'_, ()>,
 ) -> Option<Value> {
     let pending = handle.pending_delta.lock().unwrap().take();
-    pending.and_then(|item| {
+    let flushed = pending.and_then(|item| {
         let persisted = append_run_event_line(state, run_id, &item.event, true);
         if !persisted {
             tracing::error!(
@@ -1747,7 +1911,238 @@ fn flush_run_events_locked(
             );
         }
         persisted.then_some(item.event)
-    })
+    });
+    // Callers scan the file right after this, so buffered bytes must land first.
+    flush_event_sink(handle);
+    flushed
+}
+
+/// Push whatever a handle still holds in its write buffer out to `events.jsonl`.
+fn flush_event_sink(handle: &RunHandle) {
+    if let Ok(mut cached) = handle.event_file.lock()
+        && let Some(sink) = cached.as_mut()
+    {
+        let _ = sink.flush();
+    }
+}
+
+/// Largest streamed text a single compacted line may carry.
+const COMPACT_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Event kinds that are pure text streams: replayers append `payload.text` to a
+/// transcript, so adjacent fragments carry no information of their own.
+fn compactable(ev: &Value) -> bool {
+    let Some(kind) = ev["event_type"].as_str() else {
+        return false;
+    };
+    if !matches!(kind, "reasoning.delta" | "text.delta" | "terminal.output") {
+        return false;
+    }
+    let Some(payload) = ev["payload"].as_object() else {
+        return false;
+    };
+    // A fragment that carries provenance is part of a traced chain; folding it
+    // into its neighbour would keep only the first fragment's identifiers.
+    const PROVENANCE: [&str; 6] = [
+        "producer",
+        "actor_id",
+        "command_id",
+        "causation_id",
+        "correlation_id",
+        "idempotency_key",
+    ];
+    if PROVENANCE.iter().any(|key| ev.get(key).is_some()) {
+        return false;
+    }
+    (payload.len() == 1 && payload.contains_key("text"))
+        || (payload.len() == 2 && payload.contains_key("text") && payload.contains_key("delta"))
+}
+
+/// Identity that makes two consecutive fragments part of one stream.
+fn compact_key(ev: &Value) -> String {
+    format!(
+        "{}\u{1}{}\u{1}{}",
+        ev["event_type"].as_str().unwrap_or(""),
+        ev["run_id"].as_str().unwrap_or(""),
+        ev["solver_id"]
+            .as_str()
+            .or_else(|| ev["worker"].as_str())
+            .unwrap_or("")
+    )
+}
+
+fn append_fragment(into: &mut Value, from: &Value) {
+    let text = from["payload"]["text"].as_str().unwrap_or("");
+    let delta = from["payload"]["delta"].as_str().unwrap_or(text);
+    let merged = into["payload"]["merged"].as_u64().unwrap_or(1) + 1;
+    let (text_now, delta_now) = {
+        let payload = into["payload"].as_object().expect("compaction payload");
+        (
+            payload
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            payload
+                .get("delta")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )
+    };
+    let payload = into["payload"].as_object_mut().expect("compaction payload");
+    payload.insert("text".into(), Value::String(text_now + text));
+    // Keep `delta` in step with `text`; a replayer may read either field.
+    if let Some(delta_now) = delta_now {
+        payload.insert("delta".into(), Value::String(delta_now + delta));
+    }
+    payload.insert("merged".into(), Value::from(merged));
+    // Same contract the live coalescer uses: `seq` is the newest cursor and
+    // `seq_start` the oldest, so a reader resuming inside the range can ask for
+    // a split instead of silently missing part of the stream.
+    let first_seq = into["seq"].as_u64().unwrap_or(0);
+    let next_seq = from["seq"].as_u64().unwrap_or(0);
+    if into.get("seq_start").is_none() && first_seq < next_seq {
+        into["seq_start"] = Value::from(first_seq);
+    }
+    into["seq"] = from["seq"].clone();
+    into["ts"] = from["ts"].clone();
+}
+
+/// Buffered rewrite target that folds streamed fragments together as they pass.
+struct CompactionWriter<W: Write> {
+    writer: W,
+    pending: Option<(String, Value)>,
+    rows: u64,
+}
+
+impl<W: Write> CompactionWriter<W> {
+    fn write_line(&mut self, value: &Value) -> Result<(), String> {
+        serde_json::to_writer(&mut self.writer, value).map_err(|error| error.to_string())?;
+        self.writer
+            .write_all(b"\n")
+            .map_err(|error| error.to_string())?;
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        match self.pending.take() {
+            Some((_, value)) => self.write_line(&value),
+            None => Ok(()),
+        }
+    }
+
+    fn push_raw(&mut self, line: &str) -> Result<(), String> {
+        self.drain()?;
+        self.writer
+            .write_all(line.as_bytes())
+            .and_then(|()| self.writer.write_all(b"\n"))
+            .map_err(|error| error.to_string())?;
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn push(&mut self, ev: Value) -> Result<(), String> {
+        if !compactable(&ev) {
+            self.drain()?;
+            return self.write_line(&ev);
+        }
+        let key = compact_key(&ev);
+        let fits = match self.pending.as_ref() {
+            Some((pending_key, head)) => {
+                *pending_key == key
+                    && head["payload"]["text"].as_str().unwrap_or("").len()
+                        + ev["payload"]["text"].as_str().unwrap_or("").len()
+                        <= COMPACT_CHUNK_BYTES
+            }
+            None => false,
+        };        if fits {
+            let (_, head) = self.pending.as_mut().expect("pending fragment");
+            append_fragment(head, &ev);
+            return Ok(());
+        }
+        self.drain()?;
+        self.pending = Some((key, ev));
+        Ok(())
+    }
+}
+
+/// Rewrite a finished Run's `events.jsonl` with adjacent streamed deltas
+/// coalesced into one line each.
+///
+/// A long Run writes one line per token fragment — in run-0021 `reasoning.delta`
+/// is 31% of the bytes and two thirds of all rows — so a cold Run load or an
+/// archive scan pays mostly for line overhead. Coalescing leaves the text a
+/// replayer sees unchanged (fragments concatenate) while cutting the row count
+/// by an order of magnitude. The merged line keeps the *last* `seq` it absorbed,
+/// so `?after=` cursors stay monotonic and no event is skipped; `payload.merged`
+/// records how many fragments went in.
+///
+/// Refuses while the Run still has a live handle: the compactor replaces the
+/// file, and an append racing the rename would be lost.
+pub(crate) fn compact_run_events(state: &AppState, run_id: &str) -> Result<Value, String> {
+    if state.runs.existing_handle(run_id).is_some() {
+        return Err("Run still has a live event handle".into());
+    }
+    let path = session_dir(state, run_id).join("events.jsonl");
+    let before = fs::metadata(&path).map_err(|error| error.to_string())?;
+    if before.len() == 0 {
+        return Ok(json!({"run_id": run_id, "unchanged": true}));
+    }
+    let tmp = path.with_extension("jsonl.compact");
+    let input = fs::File::open(&path).map_err(|error| error.to_string())?;
+    let output = fs::File::create(&tmp).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(before.permissions().mode()));
+    }
+    let mut sink = CompactionWriter {
+        writer: BufWriter::with_capacity(1 << 20, output),
+        pending: None,
+        rows: 0,
+    };
+    let mut reader = BufReader::with_capacity(1 << 20, input);
+    let mut rows_before = 0u64;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?
+            == 0
+        {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        rows_before += 1;
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(ev) => sink.push(ev)?,
+            // A damaged line is a barrier: keep its bytes verbatim and stop
+            // merging, so the rewrite never reorders or drops what it cannot read.
+            Err(_) => sink.push_raw(trimmed)?,
+        }
+    }
+    sink.drain()?;
+    let rows_after = sink.rows;
+    let output = sink
+        .writer
+        .into_inner()
+        .map_err(|error| error.to_string())?;
+    output.sync_all().map_err(|error| error.to_string())?;
+    drop(output);
+    fs::rename(&tmp, &path).map_err(|error| error.to_string())?;
+    let after = fs::metadata(&path).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "run_id": run_id,
+        "bytes_before": before.len(),
+        "bytes_after": after.len(),
+        "rows_before": rows_before,
+        "rows_after": rows_after,
+    }))
 }
 
 fn project_flushed_event(state: &AppState, run_id: &str, flushed: Option<Value>) {
@@ -1812,6 +2207,9 @@ pub(crate) fn flush_expired_pending_events(state: &AppState, max_age: Duration) 
         if expired {
             flush_run_events(state, &run_id);
         }
+        // Backstop for write buffers: a run that went quiet would otherwise
+        // keep its last events in memory until the next append or teardown.
+        flush_event_sink(&handle);
     }
 }
 
@@ -9189,5 +9587,49 @@ mod tests {
         flush_all_pending_events(&state);
         let after_all = fs::read_to_string(&jsonl_path).unwrap();
         assert!(after_all.contains("shutdown-b"));
+    }
+
+    #[test]
+    fn compaction_coalesces_adjacent_stream_fragments() {
+        let mut sink = CompactionWriter {
+            writer: Vec::new(),
+            pending: None,
+            rows: 0,
+        };
+        for (seq, text) in [(1u64, "Hel"), (2, "lo"), (3, " world")] {
+            sink.push(json!({
+                "event_type": "reasoning.delta", "run_id": "r", "seq": seq, "ts": seq,
+                "payload": {"text": text, "delta": text}, "solver_id": "w1",
+            }))
+            .unwrap();
+        }
+        sink.push(json!({
+            "event_type": "tool.start", "run_id": "r", "seq": 4, "ts": 4,
+            "payload": {"tool": "bash"}, "solver_id": "w1",
+        }))
+        .unwrap();
+        sink.push(json!({
+            "event_type": "reasoning.delta", "run_id": "r", "seq": 5, "ts": 5,
+            "payload": {"text": "again", "delta": "again"}, "solver_id": "w2",
+        }))
+        .unwrap();
+        sink.drain().unwrap();
+
+        let written = String::from_utf8(sink.writer).unwrap();
+        let rows: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3, "three fragments fold into one line");
+        assert_eq!(rows[0]["payload"]["text"], "Hello world");
+        assert_eq!(rows[0]["payload"]["delta"], "Hello world");
+        assert_eq!(rows[0]["payload"]["merged"], 3);
+        // The merged line carries the newest cursor so `?after=` never skips.
+        assert_eq!(rows[0]["seq"], 3);
+        // ...and the oldest in `seq_start`, so a reader can ask for a split.
+        assert_eq!(rows[0]["seq_start"], 1);
+        assert_eq!(rows[1]["event_type"], "tool.start");
+        assert_eq!(rows[2]["payload"]["text"], "again");
+        assert_eq!(rows[2]["seq"], 5);
     }
 }
