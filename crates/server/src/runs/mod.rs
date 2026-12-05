@@ -2085,7 +2085,14 @@ pub(crate) fn compact_run_events(state: &AppState, run_id: &str) -> Result<Value
         return Err("Run still has a live event handle".into());
     }
     let path = session_dir(state, run_id).join("events.jsonl");
-    let before = fs::metadata(&path).map_err(|error| error.to_string())?;
+    compact_events_file(run_id, &path)
+}
+
+/// Rewrite one `events.jsonl` in place. Callers must guarantee nothing else is
+/// appending to `path`: the server checks for a live RunHandle, the offline CLI
+/// takes the state-dir lock.
+pub(crate) fn compact_events_file(run_id: &str, path: &std::path::Path) -> Result<Value, String> {
+    let before = fs::metadata(path).map_err(|error| error.to_string())?;
     if before.len() == 0 {
         return Ok(json!({"run_id": run_id, "unchanged": true}));
     }

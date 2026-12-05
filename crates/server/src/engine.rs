@@ -387,6 +387,12 @@ impl HeadlessEngine {
             }
         }));
 
+        let compact_rx = shutdown_rx.clone();
+        let compact_state = state.clone();
+        background_tasks.push(tokio::spawn(async move {
+            crate::maintenance::auto_compact_loop(compact_state, compact_rx).await;
+        }));
+
         Ok(Self {
             state_dir: canonical_state_dir,
             state,

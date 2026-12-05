@@ -143,6 +143,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     if std::env::args().nth(1).as_deref() == Some("runner") { return muteki_server::runner::entry().await; }
+    if std::env::args().nth(1).as_deref() == Some("compact-events") { return muteki_server::maintenance::compact_entry(); }
     if let Some(code)=muteki_server::system_api::management_cli_entry().await{std::process::exit(code);}
     let first_arg = std::env::args().nth(1);
     let web_mode = first_arg.as_deref() == Some("web");
@@ -190,6 +191,20 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+
+    // Held for the whole process: the offline `compact-events` command refuses to
+    // rewrite event logs while the server could still be appending to them.
+    let _server_lock = match muteki_server::maintenance::acquire_server_lock(&state_dir) {
+        Ok(Some(file)) => Some(file),
+        Ok(None) => {
+            tracing::warn!(dir = %state_dir.display(), "Another Muteki process holds the state directory lock");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(dir = %state_dir.display(), %error, "Could not lock the state directory");
+            None
+        }
+    };
 
     let managed_desktop = non_empty_env("MUTEKI_MANAGED_DESKTOP").as_deref() == Some("1");
     let desktop_control_token = non_empty_env("MUTEKI_DESKTOP_CONTROL_TOKEN");
