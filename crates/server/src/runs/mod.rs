@@ -162,6 +162,17 @@ use tokio::{
 };
 
 const REPLAY_BATCH_SIZE: usize = 500;
+pub const MAX_IDLE_RUN_HANDLES: usize = 24;
+pub const IDLE_RUN_HANDLE_TTL_MS: u64 = 10 * 60 * 1000;
+const MAX_INMEM_HITL_REQUESTS: usize = 256;
+const MAX_INMEM_DIRECTIVES: usize = 256;
+const MAX_INMEM_STEER_ACKS: usize = 256;
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 
 fn upload_limit(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -202,11 +213,23 @@ struct ClockCursor {
     fact_seq: u64,
 }
 
+struct PendingRunDelta {
+    event: Value,
+    first_at: std::time::Instant,
+    bytes: usize,
+    event_type: String,
+    solver_id: Option<String>,
+    main_thread: Option<bool>,
+    followup_id: Option<String>,
+    kind: Option<String>,
+}
+
 pub struct RunHandle {
     pub bus: broadcast::Sender<Value>,
     pub seq: AtomicU64,
     event_file_lock: Mutex<()>,
     event_file: Mutex<Option<fs::File>>,
+    pending_delta: Mutex<Option<PendingRunDelta>>,
     terminal_publication: Mutex<()>,
     progress_lock: Mutex<()>,
     usage_lock: Mutex<()>,
@@ -236,6 +259,49 @@ pub struct RunHandle {
     execution_owner: Mutex<Option<fs::File>>,
     pub guard_eval_lock: tokio::sync::Mutex<()>,
     pub guard_notify: tokio::sync::Notify,
+    last_touched_at: AtomicU64,
+    touch_seq: AtomicU64,
+}
+
+impl RunHandle {
+    pub(crate) fn touch(&self) {
+        self.last_touched_at.store(now_millis(), Ordering::Relaxed);
+        self.touch_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn is_idle_evictable(&self) -> bool {
+        !self.deleting.load(Ordering::SeqCst)
+            && !self.cleanup_watcher.load(Ordering::SeqCst)
+            && self.bus.receiver_count() == 0
+            && self.workers.lock().unwrap().is_empty()
+            && self.container_sessions.lock().unwrap().is_empty()
+            && self
+                .coordinator_abort
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(tokio::task::AbortHandle::is_finished)
+            && self
+                .followup_abort
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(tokio::task::AbortHandle::is_finished)
+            && self
+                .coordinator_tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .all(tokio::task::AbortHandle::is_finished)
+            && self
+                .worker_tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .all(tokio::task::AbortHandle::is_finished)
+            && self.execution_owner.lock().unwrap().is_none()
+            && self.pending_delta.lock().unwrap().is_none()
+    }
 }
 
 #[derive(Default)]
@@ -252,6 +318,7 @@ impl Default for RunHandle {
             seq: AtomicU64::new(0),
             event_file_lock: Mutex::new(()),
             event_file: Mutex::new(None),
+            pending_delta: Mutex::new(None),
             terminal_publication: Mutex::new(()),
             progress_lock: Mutex::new(()),
             usage_lock: Mutex::new(()),
@@ -281,6 +348,8 @@ impl Default for RunHandle {
             execution_owner: Mutex::new(None),
             guard_eval_lock: tokio::sync::Mutex::new(()),
             guard_notify: tokio::sync::Notify::new(),
+            last_touched_at: AtomicU64::new(now_millis()),
+            touch_seq: AtomicU64::new(0),
         }
     }
 }
@@ -341,7 +410,85 @@ impl RunRegistry {
     }
 
     pub(super) fn existing_handle(&self, run_id: &str) -> Option<Arc<RunHandle>> {
-        self.handles.lock().unwrap().get(run_id).cloned()
+        let handle = self.handles.lock().unwrap().get(run_id).cloned();
+        if let Some(h) = &handle {
+            h.touch();
+        }
+        handle
+    }
+
+    pub fn handle_count(&self) -> usize {
+        self.handles.lock().unwrap().len()
+    }
+
+    pub fn evict_idle_handles_default(&self) -> usize {
+        self.evict_idle_handles(MAX_IDLE_RUN_HANDLES, IDLE_RUN_HANDLE_TTL_MS)
+    }
+
+    pub fn evict_idle_handles(&self, max_idle: usize, max_age_ms: u64) -> usize {
+        self.evict_idle_handles_excluding(None, max_idle, max_age_ms)
+    }
+
+    fn evict_idle_handles_excluding(
+        &self,
+        keep_run_id: Option<&str>,
+        max_idle: usize,
+        max_age_ms: u64,
+    ) -> usize {
+        let snapshot: Vec<(String, Arc<RunHandle>)> = self
+            .handles
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| keep_run_id != Some(id.as_str()))
+            .map(|(id, h)| (id.clone(), h.clone()))
+            .collect();
+        if snapshot.is_empty() {
+            return 0;
+        }
+        let now = now_millis();
+        let mut to_evict: Vec<(String, Arc<RunHandle>, u64, u64)> = Vec::new();
+        let mut fresh_idle: Vec<(u64, u64, String, Arc<RunHandle>)> = Vec::new();
+        for (id, handle) in snapshot {
+            let seq = handle.touch_seq.load(Ordering::SeqCst);
+            let touched = handle.last_touched_at.load(Ordering::Relaxed);
+            if !handle.is_idle_evictable() {
+                continue;
+            }
+            if max_age_ms > 0 && now.saturating_sub(touched) >= max_age_ms {
+                to_evict.push((id, handle, touched, seq));
+            } else {
+                fresh_idle.push((touched, seq, id, handle));
+            }
+        }
+        if fresh_idle.len() > max_idle {
+            fresh_idle.sort_by_key(|(touched, seq, _, _)| (*touched, *seq));
+            let excess = fresh_idle.len().saturating_sub(max_idle);
+            for (touched, seq, id, handle) in fresh_idle.into_iter().take(excess) {
+                to_evict.push((id, handle, touched, seq));
+            }
+        } else {
+            drop(fresh_idle);
+        }
+        if to_evict.is_empty() {
+            return 0;
+        }
+        let mut evicted = 0usize;
+        let mut map = self.handles.lock().unwrap();
+        for (id, handle, touched, seq) in to_evict {
+            let can_remove = map.get(&id).is_some_and(|cur| {
+                Arc::ptr_eq(cur, &handle)
+                    && Arc::strong_count(cur) == 2
+                    && cur.last_touched_at.load(Ordering::Relaxed) == touched
+                    && cur.touch_seq.load(Ordering::SeqCst) == seq
+                    && cur.is_idle_evictable()
+            });
+            if can_remove {
+                map.remove(&id);
+                evicted += 1;
+            }
+        }
+        evicted
     }
 
     /// A RunManager owns one Run across its execution generations. The file
@@ -407,6 +554,7 @@ impl RunRegistry {
     pub fn handle(&self, state: &AppState, run_id: &str) -> Arc<RunHandle> {
         let mut map = self.handles.lock().unwrap();
         if let Some(h) = map.get(run_id) {
+            h.touch();
             return h.clone();
         }
         let handle = Arc::new(RunHandle::default());
@@ -422,11 +570,13 @@ impl RunRegistry {
             .and_then(|run| run["history_event_file"].as_str())
             .is_some();
         let (max_seq, max_fact_seq) = if historical {
-            persisted_event_iter(state, run_id)
+            persisted_event_iter_no_flush(state, run_id)
                 .map(event_clocks)
-                .unwrap_or_else(|_| read_jsonl_clocks_cached(state, run_id, &handle.clock_cursor))
+                .unwrap_or_else(|_| {
+                    read_jsonl_clocks_cached_no_flush(state, run_id, &handle.clock_cursor)
+                })
         } else {
-            read_jsonl_clocks_cached(state, run_id, &handle.clock_cursor)
+            read_jsonl_clocks_cached_no_flush(state, run_id, &handle.clock_cursor)
         };
         let supplemental = match state
             .store
@@ -447,6 +597,11 @@ impl RunRegistry {
             .store(max_seq.max(supplemental), Ordering::SeqCst);
         handle.fact_seq.store(max_fact_seq, Ordering::SeqCst);
         map.insert(run_id.to_owned(), handle.clone());
+        let should_evict = map.len() > MAX_IDLE_RUN_HANDLES;
+        drop(map);
+        if should_evict {
+            self.evict_idle_handles_excluding(Some(run_id), MAX_IDLE_RUN_HANDLES, IDLE_RUN_HANDLE_TTL_MS);
+        }
         handle
     }
 
@@ -539,6 +694,7 @@ impl RunRegistry {
         let map = self.handles.lock().unwrap();
         let h = map.get(run_id)?.clone();
         drop(map);
+        h.container_sessions.lock().unwrap().remove(solver_id);
         h.context_read_bytes.lock().unwrap().remove(solver_id);
         h.workers.lock().unwrap().remove(solver_id)
     }
@@ -911,10 +1067,18 @@ pub fn control_dir(state: &AppState, run_id: &str) -> PathBuf {
         .join(encode_run_id(run_id))
 }
 
+pub(crate) fn link_or_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    match fs::hard_link(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => fs::copy(src, dst).map(|_| ()),
+    }
+}
+
 pub fn is_local_run(state: &AppState, run_id: &str) -> bool {
     if state.runs.active_worker_count(run_id) > 0 {
         return true;
     }
+    flush_run_events(state, run_id);
     if session_dir(state, run_id).join("events.jsonl").is_file() {
         return true;
     }
@@ -1084,10 +1248,26 @@ pub(crate) fn persisted_event_iter(
     Ok(persisted_event_scan(state, run_id, 0)?.filter_map(|(_, event)| event))
 }
 
+fn persisted_event_iter_no_flush(
+    state: &AppState,
+    run_id: &str,
+) -> Result<impl Iterator<Item = Value> + use<>, String> {
+    Ok(persisted_event_scan_with_flush(state, run_id, 0, false)?.filter_map(|(_, event)| event))
+}
+
 pub(crate) fn persisted_event_scan(
     state: &AppState,
     run_id: &str,
     after: u64,
+) -> Result<impl Iterator<Item = (u64, Option<Value>)> + use<>, String> {
+    persisted_event_scan_with_flush(state, run_id, after, true)
+}
+
+fn persisted_event_scan_with_flush(
+    state: &AppState,
+    run_id: &str,
+    after: u64,
+    flush: bool,
 ) -> Result<impl Iterator<Item = (u64, Option<Value>)> + use<>, String> {
     let historical = state
         .store
@@ -1104,11 +1284,12 @@ pub(crate) fn persisted_event_scan(
         .last()
         .and_then(|event| event["seq"].as_u64())
         .unwrap_or(0);
-    let local = open_jsonl_scanner(
+    let local = open_jsonl_scanner_with_flush(
         state,
         run_id,
         after,
         if historical { Some(offset) } else { None },
+        flush,
     );
     let stream = events
         .into_iter()
@@ -1155,6 +1336,15 @@ fn event_clocks(events: impl Iterator<Item = Value>) -> (u64, u64) {
 }
 
 fn read_jsonl_clocks_cached(
+    state: &AppState,
+    run_id: &str,
+    cursor_slot: &Mutex<ClockCursor>,
+) -> (u64, u64) {
+    flush_run_events(state, run_id);
+    read_jsonl_clocks_cached_no_flush(state, run_id, cursor_slot)
+}
+
+fn read_jsonl_clocks_cached_no_flush(
     state: &AppState,
     run_id: &str,
     cursor_slot: &Mutex<ClockCursor>,
@@ -1359,6 +1549,11 @@ impl Iterator for JsonlEventScanner {
                         .fact_seq
                         .max(event["payload"]["fact_seq"].as_u64().unwrap_or(0));
                     event["seq"] = json!(self.seq);
+                    if self.reindex
+                        && let Some(obj) = event.as_object_mut()
+                    {
+                        obj.remove("seq_start");
+                    }
                     if terminated {
                         self.committed_offset = self.scanned_offset;
                         self.committed_seq = self.seq;
@@ -1378,6 +1573,19 @@ fn open_jsonl_scanner(
     after: u64,
     reindex_from: Option<u64>,
 ) -> JsonlEventScanner {
+    open_jsonl_scanner_with_flush(state, run_id, after, reindex_from, true)
+}
+
+fn open_jsonl_scanner_with_flush(
+    state: &AppState,
+    run_id: &str,
+    after: u64,
+    reindex_from: Option<u64>,
+    flush: bool,
+) -> JsonlEventScanner {
+    if flush {
+        flush_run_events(state, run_id);
+    }
     let path = session_dir(state, run_id).join("events.jsonl");
     let Ok(mut file) = fs::File::open(path) else {
         return JsonlEventScanner {
@@ -1488,6 +1696,132 @@ pub(crate) async fn last_persisted_activity(
     .map_err(|error| error.to_string())?
 }
 
+fn append_run_event_line(
+    state: &AppState,
+    run_id: &str,
+    ev: &Value,
+    ensure_dir: bool,
+) -> bool {
+    let sdir = session_dir(state, run_id);
+    if ensure_dir {
+        let _ = fs::create_dir_all(&sdir);
+    } else if !sdir.is_dir() {
+        return false;
+    }
+    let jsonl_path = sdir.join("events.jsonl");
+    let line = format!("{ev}\n");
+    if let Some(handle) = state.runs.existing_handle(run_id) {
+        let mut cached = handle.event_file.lock().unwrap();
+        if cached.is_none() {
+            if let Ok(file) = OpenOptions::new().create(true).append(true).open(&jsonl_path) {
+                *cached = Some(file);
+            }
+        }
+        if let Some(file) = cached.as_mut() {
+            if file.write_all(line.as_bytes()).is_ok() {
+                return true;
+            }
+            *cached = None;
+        }
+    }
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(jsonl_path) else {
+        return false;
+    };
+    file.write_all(line.as_bytes()).is_ok()
+}
+
+fn flush_run_events_locked(
+    state: &AppState,
+    run_id: &str,
+    handle: &RunHandle,
+    _file_guard: &std::sync::MutexGuard<'_, ()>,
+) -> Option<Value> {
+    let pending = handle.pending_delta.lock().unwrap().take();
+    pending.and_then(|item| {
+        let persisted = append_run_event_line(state, run_id, &item.event, true);
+        if !persisted {
+            tracing::error!(
+                run_id,
+                seq = item.event["seq"].as_u64().unwrap_or(0),
+                "Run event could not be persisted"
+            );
+        }
+        persisted.then_some(item.event)
+    })
+}
+
+fn project_flushed_event(state: &AppState, run_id: &str, flushed: Option<Value>) {
+    if let Some(ev) = flushed
+        && let Err(error) = src_api::run_projection::consume(state, run_id, &ev)
+    {
+        tracing::warn!(run_id, %error, "SRC Run event projection remains pending");
+    }
+}
+
+fn locked_persisted_event_scan(
+    state: &AppState,
+    run_id: &str,
+    handle: &RunHandle,
+    after: u64,
+) -> Result<impl Iterator<Item = (u64, Option<Value>)> + use<>, String> {
+    let (flushed, scan) = {
+        let guard = handle.event_file_lock.lock().unwrap();
+        let flushed = flush_run_events_locked(state, run_id, handle, &guard);
+        let scan = persisted_event_scan_with_flush(state, run_id, after, false);
+        (flushed, scan)
+    };
+    project_flushed_event(state, run_id, flushed);
+    scan
+}
+
+fn splits_compacted_event(event: &Value, seq: u64, after: u64) -> bool {
+    after > 0
+        && event
+            .get("seq_start")
+            .and_then(Value::as_u64)
+            .is_some_and(|start| start <= after && after < seq)
+}
+
+pub(crate) fn flush_run_events(state: &AppState, run_id: &str) {
+    let Some(handle) = state.runs.existing_handle(run_id) else {
+        return;
+    };
+    let flushed = {
+        let file_guard = handle.event_file_lock.lock().unwrap();
+        flush_run_events_locked(state, run_id, &handle, &file_guard)
+    };
+    project_flushed_event(state, run_id, flushed);
+}
+
+pub(crate) fn flush_expired_pending_events(state: &AppState, max_age: Duration) {
+    let candidates: Vec<(String, Arc<RunHandle>)> = state
+        .runs
+        .handles
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, handle)| (id.clone(), handle.clone()))
+        .collect();
+    for (run_id, handle) in candidates {
+        let expired = handle
+            .pending_delta
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|pending| pending.first_at.elapsed() >= max_age);
+        if expired {
+            flush_run_events(state, &run_id);
+        }
+    }
+}
+
+pub(crate) fn flush_all_pending_events(state: &AppState) {
+    let run_ids: Vec<String> = state.runs.handles.lock().unwrap().keys().cloned().collect();
+    for run_id in run_ids {
+        flush_run_events(state, &run_id);
+    }
+}
+
 pub fn emit_event(
     state: &AppState,
     run_id: &str,
@@ -1496,100 +1830,6 @@ pub fn emit_event(
     payload: Value,
 ) -> Value {
     emit_event_with_metadata(state, run_id, solver_id, event_type, payload, None)
-}
-
-struct ReasoningBatch {
-    text: String,
-    last: std::time::Instant,
-}
-
-/// Reasoning arrives as one streamed chunk per token; persisting each chunk
-/// separately makes them ~92% of the event log and of the per-event store
-/// reads. Chunks are merged per Run/Worker and flushed on a short timer, on
-/// size, or right before the next non-reasoning event so ordering holds.
-static REASONING_BATCHES: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, ReasoningBatch>>,
-> = std::sync::OnceLock::new();
-const REASONING_FLUSH_MS: u64 = 400;
-const REASONING_FLUSH_BYTES: usize = 4096;
-
-fn reasoning_flush_ms() -> u64 {
-    static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("MUTEKI_REASONING_FLUSH_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| (40..=5000).contains(value))
-            .unwrap_or(REASONING_FLUSH_MS)
-    })
-}
-
-fn reasoning_flush_bytes() -> usize {
-    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("MUTEKI_REASONING_FLUSH_BYTES")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (512..=65536).contains(value))
-            .unwrap_or(REASONING_FLUSH_BYTES)
-    })
-}
-
-fn reasoning_batches() -> &'static std::sync::Mutex<std::collections::HashMap<String, ReasoningBatch>> {
-    REASONING_BATCHES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-fn reasoning_key(run_id: &str, solver_id: Option<&str>) -> String {
-    format!("{run_id}\u{0}{}", solver_id.unwrap_or(""))
-}
-
-/// Emit any buffered reasoning for this Run/Worker before a later event of the
-/// same stream, keeping the per-Worker order.
-fn flush_reasoning(state: &AppState, run_id: &str, solver_id: Option<&str>) {
-    let taken = reasoning_batches()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(&reasoning_key(run_id, solver_id)));
-    if let Some(batch) = taken.filter(|batch| !batch.text.is_empty()) {
-        let payload = json!({"text":batch.text, "delta":batch.text});
-        let _ = emit_event_direct(state, run_id, solver_id, "reasoning.delta", payload, None);
-    }
-}
-
-/// Timer flush for Workers that stay silent after streaming a last chunk.
-pub(crate) fn flush_due_reasoning(state: &AppState) {
-    let now = std::time::Instant::now();
-    let due = {
-        let Ok(mut map) = reasoning_batches().lock() else { return };
-        let keys = map
-            .iter()
-            .filter(|(_, batch)| now.duration_since(batch.last).as_millis() as u64 >= reasoning_flush_ms())
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| map.remove(&key).map(|batch| (key, batch)))
-            .collect::<Vec<_>>()
-    };
-    for (key, batch) in due {
-        if batch.text.is_empty() {
-            continue;
-        }
-        let Some((run_id, solver)) = key.split_once('\u{0}') else { continue };
-        let solver = (!solver.is_empty()).then_some(solver);
-        let payload = json!({"text":batch.text, "delta":batch.text});
-        let _ = emit_event_direct(state, run_id, solver, "reasoning.delta", payload, None);
-    }
-}
-
-pub(crate) fn spawn_reasoning_flusher(state: std::sync::Arc<AppState>) {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(80));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            flush_due_reasoning(&state);
-        }
-    });
 }
 
 /// Parsed `runs` documents shared by hot read paths. Entries are keyed by the
@@ -1630,47 +1870,6 @@ pub(crate) fn cached_run_doc(
 }
 
 pub fn emit_event_with_metadata(
-    state: &AppState,
-    run_id: &str,
-    solver_id: Option<&str>,
-    event_type: &str,
-    payload: Value,
-    metadata: Option<&Value>,
-) -> Value {
-    if event_type == "reasoning.delta" {
-        let text = payload["text"]
-            .as_str()
-            .or_else(|| payload["delta"].as_str())
-            .unwrap_or("")
-            .to_owned();
-        if !text.is_empty() {
-            let key = reasoning_key(run_id, solver_id);
-            let full = {
-                let Ok(mut map) = reasoning_batches().lock() else {
-                    return emit_event_direct(state, run_id, solver_id, event_type, payload, metadata);
-                };
-                let batch = map.entry(key.clone()).or_insert_with(|| ReasoningBatch {
-                    text: String::new(),
-                    last: std::time::Instant::now(),
-                });
-                batch.text.push_str(&text);
-                batch.last = std::time::Instant::now();
-                if batch.text.len() < reasoning_flush_bytes() {
-                    return json!({"event_type":event_type,"run_id":run_id,"queued":true});
-                }
-                map.remove(&key).map(|batch| batch.text)
-            };
-            let text = full.unwrap_or(text);
-            let payload = json!({"text":text, "delta":text});
-            return emit_event_direct(state, run_id, solver_id, event_type, payload, metadata);
-        }
-    } else {
-        flush_reasoning(state, run_id, solver_id);
-    }
-    emit_event_direct(state, run_id, solver_id, event_type, payload, metadata)
-}
-
-fn emit_event_direct(
     state: &AppState,
     run_id: &str,
     solver_id: Option<&str>,
@@ -1748,42 +1947,130 @@ fn emit_event_direct(
         let _ = fs::create_dir_all(&sdir);
     }
     let jsonl_path = sdir.join("events.jsonl");
-    let mut persisted = false;
-    if !is_auxiliary_event || sdir.is_dir() {
-        let mut cached = handle.event_file.lock().unwrap();
-        if cached.is_none() {
-            if let Ok(file) = OpenOptions::new().create(true).append(true).open(jsonl_path) {
-                *cached = Some(file);
-            }
-        }
-        if let Some(file) = cached.as_mut() {
-            let line = format!("{ev}\n");
-            persisted = file.write_all(line.as_bytes()).is_ok();
-            if !persisted {
-                *cached = None;
-            }
-        }
-    }
-    if !persisted && is_auxiliary_event {
-        match state
-            .store
-            .put("run_followup_events", &format!("{run_id}:{seq}"), &ev)
+    let sdir_ready = !is_auxiliary_event || sdir.is_dir();
+    let can_coalesce = metadata.is_none()
+        && sdir_ready
+        && matches!(event_type, "reasoning.delta" | "text.delta" | "followup.delta")
+        && ev["payload"].get("turn_end") != Some(&json!(true))
+        && ev["payload"].get("text").and_then(Value::as_str).is_some()
+        && (jsonl_path.is_file()
+            || OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&jsonl_path)
+                .is_ok());
+
+    let mut to_project: Vec<Value> = Vec::new();
+    let mut persisted;
+    if can_coalesce {
+        let chunk = ev["payload"]["text"].as_str().unwrap_or("");
+        let solver_key = solver_id.map(str::to_owned);
+        let main_thread = ev["payload"].get("main_thread").and_then(Value::as_bool);
+        let followup_id = ev["payload"]
+            .get("followup_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let kind = ev["payload"]
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut pending_slot = handle.pending_delta.lock().unwrap();
+        let merged = if let Some(pending) = pending_slot.as_mut()
+            && pending.event_type == event_type
+            && pending.solver_id == solver_key
+            && pending.main_thread == main_thread
+            && pending.followup_id == followup_id
+            && pending.kind == kind
+            && pending.bytes.saturating_add(chunk.len()) < 8192
+            && pending.first_at.elapsed() < std::time::Duration::from_secs(2)
         {
-            Ok(()) => persisted = true,
-            Err(error) => tracing::error!(%error,run_id,seq,"Followup event persistence failed"),
+            if let Some(existing) = pending.event["payload"]["text"].as_str() {
+                let mut combined = String::with_capacity(existing.len() + chunk.len());
+                combined.push_str(existing);
+                combined.push_str(chunk);
+                pending.event["payload"]["text"] = json!(combined);
+                if pending.event.get("seq_start").is_none() {
+                    let first_seq = pending.event["seq"].as_u64().unwrap_or(seq);
+                    if first_seq < seq {
+                        pending.event["seq_start"] = json!(first_seq);
+                    }
+                }
+                pending.event["seq"] = json!(seq);
+                pending.event["ts"] = json!(ts);
+                pending.bytes = pending.bytes.saturating_add(chunk.len());
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if merged {
+            persisted = true;
+        } else {
+            if let Some(prev) = pending_slot.take() {
+                if append_run_event_line(state, run_id, &prev.event, true) {
+                    to_project.push(prev.event);
+                } else {
+                    tracing::error!(
+                        run_id,
+                        seq = prev.event["seq"].as_u64().unwrap_or(0),
+                        "Run event could not be persisted"
+                    );
+                }
+            }
+            *pending_slot = Some(PendingRunDelta {
+                event: ev.clone(),
+                first_at: std::time::Instant::now(),
+                bytes: chunk.len(),
+                event_type: event_type.to_owned(),
+                solver_id: solver_key,
+                main_thread,
+                followup_id,
+                kind,
+            });
+            persisted = true;
+        }
+    } else {
+        if let Some(prev) = handle.pending_delta.lock().unwrap().take() {
+            if append_run_event_line(state, run_id, &prev.event, true) {
+                to_project.push(prev.event);
+            } else {
+                tracing::error!(
+                    run_id,
+                    seq = prev.event["seq"].as_u64().unwrap_or(0),
+                    "Run event could not be persisted"
+                );
+            }
+        }
+        persisted = append_run_event_line(state, run_id, &ev, !is_auxiliary_event);
+        if !persisted && is_auxiliary_event {
+            match state
+                .store
+                .put("run_followup_events", &format!("{run_id}:{seq}"), &ev)
+            {
+                Ok(()) => persisted = true,
+                Err(error) => tracing::error!(%error,run_id,seq,"Followup event persistence failed"),
+            }
+        }
+        if persisted {
+            to_project.push(ev.clone());
+        } else {
+            tracing::error!(run_id, seq, "Run event could not be persisted");
         }
     }
-    let has_src_task = run_doc["src_task_id"].as_str().is_some_and(|value| !value.trim().is_empty());
-    if persisted {
-        if has_src_task {
-            if let Err(error) = src_api::run_projection::consume(state, run_id, &ev) {
+    drop(file_guard);
+
+    let has_src_task = run_doc["src_task_id"]
+        .as_str()
+        .is_some_and(|value| !value.trim().is_empty());
+    if has_src_task {
+        for projected_ev in to_project {
+            if let Err(error) = src_api::run_projection::consume(state, run_id, &projected_ev) {
                 tracing::warn!(run_id, %error, "SRC Run event projection remains pending");
             }
         }
-    } else {
-        tracing::error!(run_id, seq, "Run event could not be persisted");
     }
-    drop(file_guard);
 
     if persisted {
         if handle.bus.receiver_count() > 0 {
@@ -2941,7 +3228,7 @@ pub(crate) async fn start_run(
         None
     };
 
-    let body = match launch_config::resolve(&state, &run_id, &run_doc, &body, &challenge, false) {
+    let mut body = match launch_config::resolve(&state, &run_id, &run_doc, &body, &challenge, false) {
         Ok(config) => config,
         Err(detail) => {
             let status = if detail.contains("kind is fixed") {
@@ -2952,22 +3239,43 @@ pub(crate) async fn start_run(
             return (status, Json(json!({"detail":detail}))).into_response();
         }
     };
-    let kind = body["kind"].as_str().unwrap_or("swarm").trim();
+    let kind = body["kind"].as_str().unwrap_or("swarm").trim().to_owned();
+    let mut planner_resolution = None;
     if kind == "swarm"
         && matches!(challenge["mode"].as_str(), Some("ctf" | "pentest"))
-        && authorized_pentest_contract.is_none()
+        && body["coordinator"] != false
         && body["_competition_visit_command"].as_str().is_none()
-        && !crate::settings_metadata::planner_configured(&state, &body)
     {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({
-                "code": "run.dispatch.planner_required",
-                "detail": "缺少有效的推理模型配置，任务未下发。"
-            })),
-        )
-            .into_response();
+        if (raw_challenge["src_task_id"].as_str().is_some() || authorized_pentest_contract.is_some())
+            && !crate::settings_metadata::planner_configured(&state, &body)
+            && let Some((profile, source)) = crate::settings_metadata::resolve_src_planner_profile(
+                &state,
+                &body,
+                raw_challenge["src_task_id"].as_str(),
+            )
+        {
+            if !body["llm_profiles"].is_object() {
+                body["llm_profiles"] = json!({});
+            }
+            body["llm_profiles"]["planner"] = profile.clone();
+            planner_resolution = Some(json!({
+                "source": source,
+                "endpoint_id": profile["endpoint_id"],
+                "model": profile["model"],
+            }));
+        }
+        if !crate::settings_metadata::planner_configured(&state, &body) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "code": "run.dispatch.planner_required",
+                    "detail": "缺少有效的推理模型配置（llm_profiles.planner 或可用 Pi 凭据），任务未下发。"
+                })),
+            )
+                .into_response();
+        }
     }
+    let kind = kind.as_str();
     let exec_gen = run_doc["execution_generation"].as_u64().unwrap_or(0) + 1;
     let ctrl_gen = run_doc["control_generation"].as_u64().unwrap_or(0);
 
@@ -3067,6 +3375,9 @@ pub(crate) async fn start_run(
     run_doc["task_contract"] = challenge["task_contract"].clone();
     run_doc["pentest_contract"] = challenge["pentest_contract"].clone();
     run_doc["src_task_id"] = challenge["src_task_id"].clone();
+    if let Some(res) = planner_resolution {
+        run_doc["planner_resolution"] = res;
+    }
     let requested_network = src_environment
         .as_ref()
         .and_then(|environment| environment["worker_network"].as_str())
@@ -3386,13 +3697,20 @@ pub fn record_hitl_request(state: &AppState, run_id: &str, solver_id: &str, need
     if let Ok(g) = graph::SharedGraph::open(state, run_id) {
         let _ = g.add_hitl_request(&req_id, solver_id, need);
     }
-    handle.hitl_requests.lock().unwrap().push(json!({
-        "request_id": req_id,
-        "worker": solver_id,
-        "need": need,
-        "closed": false,
-        "ts": now_secs(),
-    }));
+    {
+        let mut hitl = handle.hitl_requests.lock().unwrap();
+        if hitl.len() >= MAX_INMEM_HITL_REQUESTS {
+            let drain = hitl.len() + 1 - MAX_INMEM_HITL_REQUESTS;
+            hitl.drain(..drain);
+        }
+        hitl.push(json!({
+            "request_id": req_id,
+            "worker": solver_id,
+            "need": need,
+            "closed": false,
+            "ts": now_secs(),
+        }));
+    }
     if let Ok(Some(mut run_doc)) = state.store.get("runs", run_id) {
         run_doc["awaiting_operator"] = json!(need);
         run_doc["updated"] = json!(now_secs());
@@ -3797,6 +4115,22 @@ async fn delete_run_inner(
                 .into_response();
         }
     }
+    *handle.pending_delta.lock().unwrap() = None;
+    let vault_root = native_chat::state_dir(&state).join("run-vault");
+    if !run_id.is_empty()
+        && run_id != "."
+        && run_id != ".."
+        && !run_id.contains(['/', '\\', '\0'])
+    {
+        let vault_raw = vault_root.join(&run_id);
+        if fs::symlink_metadata(&vault_raw).is_ok() {
+            let _ = fs::remove_dir_all(&vault_raw);
+        }
+    }
+    let vault_encoded = vault_root.join(encode_run_id(&run_id));
+    if fs::symlink_metadata(&vault_encoded).is_ok() {
+        let _ = fs::remove_dir_all(&vault_encoded);
+    }
     for dir in [
         session_dir(&state, &run_id),
         control_dir(&state, &run_id),
@@ -3822,8 +4156,12 @@ async fn delete_run_inner(
             return Ok(false);
         };
         state.store.put_many_if_with_deletes(&[("runs",&run_id,Some(&before))],&[],|conn|{
-            let mut stmt=conn.prepare("SELECT collection,id FROM documents WHERE collection IN ('run_followup_jobs','run_followup_artifacts','run_followup_events','run_guidance_deliveries','run_control_recoveries','run_reports') AND json_extract(value,'$.run_id')=?1")?;
+            let mut stmt=conn.prepare("SELECT collection,id FROM documents WHERE collection IN ('run_followup_jobs','run_followup_artifacts','run_followup_events','run_guidance_deliveries','run_control_recoveries','run_reports','run_terminal_receipts','run_execution_commands','run_freeze_effects','runner_stop_intents','runner_queue_recoveries','run_worker_execution_budgets','run_worker_mcp_requests','run_worker_continuations','runner_commands') AND json_extract(value,'$.run_id')=?1")?;
             let mut deletes=stmt.query_map(params![run_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let prefix = format!("{run_id}:");
+            let mut prefix_stmt=conn.prepare("SELECT collection,id FROM documents WHERE (collection IN ('run_progress','run_winner_continuations') AND id=?1) OR (collection IN ('run_target_restarts','runner_controller_runs') AND instr(id,?2)=1)")?;
+            let prefix_deletes=prefix_stmt.query_map(params![run_id, prefix],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            deletes.extend(prefix_deletes);
             deletes.push(("runs".to_owned(),run_id.clone()));
             Ok(Some(deletes))
         }).map_err(|error|error.to_string())
@@ -3832,6 +4170,7 @@ async fn delete_run_inner(
         Ok(deleted) => {
             if deleted {
                 state.runs.remove_run(&run_id);
+                state.plugins.release_scope(&run_id).await;
             } else {
                 handle.deleting.store(false, Ordering::SeqCst);
             }
@@ -4791,11 +5130,16 @@ async fn steer_live_worker(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             };
             let (reply, ack) = oneshot::channel();
-            handle
-                .control_steer_acks
-                .lock()
-                .unwrap()
-                .insert(request_id.clone(), reply);
+            {
+                let mut acks = handle.control_steer_acks.lock().unwrap();
+                acks.retain(|_, tx| !tx.is_closed());
+                if acks.len() >= MAX_INMEM_STEER_ACKS
+                    && let Some(evict) = acks.keys().next().cloned()
+                {
+                    acks.remove(&evict);
+                }
+                acks.insert(request_id.clone(), reply);
+            }
             let command = json!({"id":request_id,"type":"steer","message":text}).to_string();
             if link.write_stdin(&container_worker_id, &command).await != Ok(true) {
                 return false;
@@ -4809,11 +5153,16 @@ async fn steer_live_worker(
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let (reply, ack) = oneshot::channel();
-        handle
-            .control_steer_acks
-            .lock()
-            .unwrap()
-            .insert(request_id.clone(), reply);
+        {
+            let mut acks = handle.control_steer_acks.lock().unwrap();
+            acks.retain(|_, tx| !tx.is_closed());
+            if acks.len() >= MAX_INMEM_STEER_ACKS
+                && let Some(evict) = acks.keys().next().cloned()
+            {
+                acks.remove(&evict);
+            }
+            acks.insert(request_id.clone(), reply);
+        }
         if session
             .send(SessionCommand::Steer {
                 request_id: request_id.clone(),
@@ -6068,7 +6417,12 @@ async fn control_run_inner(
                 .unwrap_or("soft_rebind")
                 .to_owned();
             if live_delivery.is_none() || standing {
-                handle.directives.lock().unwrap().push(json!({
+                let mut directives = handle.directives.lock().unwrap();
+                if directives.len() >= MAX_INMEM_DIRECTIVES {
+                    let drain = directives.len() + 1 - MAX_INMEM_DIRECTIVES;
+                    directives.drain(..drain);
+                }
+                directives.push(json!({
                     "directive_id": dir_id,
                     "action": action,
                     "text": text,
@@ -6712,20 +7066,50 @@ async fn run_credentials(
     Json(json!({"credentials": creds})).into_response()
 }
 
+enum RunTerminalStream {
+    Ws(WebSocket),
+    Channel(muteki_channel::ChannelDuplex),
+}
+
+impl RunTerminalStream {
+    async fn send_text(&mut self, text: String) -> Result<(), ()> {
+        match self {
+            Self::Ws(socket) => socket
+                .send(Message::Text(text.into()))
+                .await
+                .map_err(|_| ()),
+            Self::Channel(duplex) => duplex
+                .send(muteki_channel::DuplexMessage::Text(text))
+                .await
+                .map_err(|_| ()),
+        }
+    }
+
+    async fn recv_is_close(&mut self) -> bool {
+        match self {
+            Self::Ws(socket) => matches!(
+                socket.recv().await,
+                None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+            ),
+            Self::Channel(duplex) => matches!(
+                duplex.recv().await,
+                None | Some(Err(_)) | Some(Ok(muteki_channel::DuplexMessage::Close(_)))
+            ),
+        }
+    }
+}
+
 async fn terminal_backfill(
     state: &Arc<AppState>,
     run_id: &str,
-    socket: &mut WebSocket,
+    stream: &mut RunTerminalStream,
     after: &mut u64,
 ) -> Result<(), ()> {
     let (state, id, start_after) = (state.clone(), run_id.to_owned(), *after);
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<(u64, Option<String>), ()>>(16);
     tokio::task::spawn_blocking(move || {
-        let scan = {
-            let handle = state.runs.handle(&state, &id);
-            let _guard = handle.event_file_lock.lock().unwrap();
-            persisted_event_scan(&state, &id, start_after)
-        };
+        let handle = state.runs.handle(&state, &id);
+        let scan = locked_persisted_event_scan(&state, &id, &handle, start_after);
         let Ok(scan) = scan else {
             let _ = tx.blocking_send(Err(()));
             return;
@@ -6749,15 +7133,71 @@ async fn terminal_backfill(
     while let Some(item) = rx.recv().await {
         let (seq, maybe_text) = item?;
         if let Some(text) = maybe_text {
-            socket
-                .send(Message::Text(text.into()))
-                .await
-                .map_err(|_| ())?;
+            stream.send_text(text).await?;
         }
         *after = (*after).max(seq);
     }
     Ok(())
 }
+
+async fn attach_run_terminal_stream(
+    state: Arc<AppState>,
+    run_id: String,
+    mut stream: RunTerminalStream,
+) {
+    let handle = state.runs.handle(&state, &run_id);
+    let mut rx = handle.bus.subscribe();
+    let mut after = 0;
+    if terminal_backfill(&state, &run_id, &mut stream, &mut after)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            closed = stream.recv_is_close() => { if closed { break; } },
+            received = rx.recv() => match received {
+                Ok(event) => {
+                    let seq = event["seq"].as_u64().unwrap_or(0);
+                    if seq <= after { continue; }
+                    if event["event_type"] == "terminal.output"
+                        && let Some(text) = event["payload"]["text"].as_str()
+                        && stream.send_text(text.to_owned()).await.is_err()
+                    {
+                        break;
+                    }
+                    after = seq;
+                },
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if terminal_backfill(&state, &run_id, &mut stream, &mut after)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                },
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+}
+
+pub(crate) async fn attach_run_terminal_channel(
+    state: Arc<AppState>,
+    run_id: String,
+    duplex: muteki_channel::ChannelDuplex,
+) {
+    match state.store.get("runs", &run_id) {
+        Ok(Some(_)) => {
+            attach_run_terminal_stream(state, run_id, RunTerminalStream::Channel(duplex)).await
+        }
+        _ => {
+            let _ = duplex.close().await;
+        }
+    }
+}
+
 async fn run_terminal_ws(
     State(state): State<Arc<AppState>>,
     Path(run_id): Path<String>,
@@ -6768,20 +7208,8 @@ async fn run_terminal_ws(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-    ws.on_upgrade(move |mut socket: WebSocket| async move {
-        let handle = state.runs.handle(&state, &run_id);
-        let mut rx = handle.bus.subscribe();let mut after=0;
-        if terminal_backfill(&state,&run_id,&mut socket,&mut after).await.is_err(){return;}
-        loop {
-            tokio::select! {
-                incoming=socket.recv()=>{if matches!(incoming,None|Some(Err(_))|Some(Ok(Message::Close(_)))){break;}},
-                received=rx.recv()=>match received {
-                    Ok(event)=>{let seq=event["seq"].as_u64().unwrap_or(0);if seq<=after{continue;}if event["event_type"]=="terminal.output"&&let Some(text)=event["payload"]["text"].as_str(){if socket.send(Message::Text(text.to_owned().into())).await.is_err(){break;}}after=seq;},
-                    Err(broadcast::error::RecvError::Lagged(_))=>{if terminal_backfill(&state,&run_id,&mut socket,&mut after).await.is_err(){break;}},
-                    Err(broadcast::error::RecvError::Closed)=>break,
-                }
-            }
-        }
+    ws.on_upgrade(move |socket: WebSocket| {
+        attach_run_terminal_stream(state, run_id, RunTerminalStream::Ws(socket))
     })
 }
 
@@ -7341,12 +7769,10 @@ pub fn stream_local_run_events(
     let (sender, receiver) = tokio::sync::mpsc::channel::<String>(1);
     tokio::task::spawn_blocking(move || {
         let hydration = load_graph_replay_hydration(&state, &run_id);
-        let replay = {
-            let _guard = handle.event_file_lock.lock().unwrap();
-            persisted_event_scan(&state, &run_id, after).ok()
-        };
+        let replay = locked_persisted_event_scan(&state, &run_id, &handle, after).ok();
         let mut seen = HydrationSeen::default();
         let mut did_reset = false;
+        let mut split_compacted = false;
         let mut current_seq = 0u64;
         let mut batch = Vec::new();
         for (seq, maybe_event) in replay.into_iter().flatten() {
@@ -7357,6 +7783,10 @@ pub fn stream_local_run_events(
             let Some(mut event) = maybe_event else {
                 continue;
             };
+            if splits_compacted_event(&event, seq, after) {
+                split_compacted = true;
+                break;
+            }
             if let Some(h) = hydration.as_ref() {
                 enrich_replay_event(&mut event, h, &mut seen);
             }
@@ -7390,32 +7820,28 @@ pub fn stream_local_run_events(
                 }
             }
         }
-        if after > current_seq {
+        if after > current_seq || split_compacted {
             did_reset = true;
             seen = HydrationSeen::default();
+            batch.clear();
             if sender
                 .blocking_send(format_sse_frame(
                     "replay.reset",
                     None,
-                    &json!({"last_seq": current_seq}),
+                    &json!({"last_seq": if split_compacted { 0 } else { current_seq }}),
                 ))
                 .is_err()
             {
                 return;
             }
-            if current_seq > 0 {
-                let reset_replay = {
-                    let _guard = handle.event_file_lock.lock().unwrap();
-                    persisted_event_scan(&state, &run_id, 0).ok()
-                };
-                for (seq, maybe_event) in reset_replay
-                    .into_iter()
-                    .flatten()
-                    .take_while(|(seq, _)| *seq <= current_seq)
-                {
+            if current_seq > 0 || split_compacted {
+                let reset_replay = locked_persisted_event_scan(&state, &run_id, &handle, 0).ok();
+                current_seq = 0;
+                for (seq, maybe_event) in reset_replay.into_iter().flatten() {
                     if sender.is_closed() {
                         return;
                     }
+                    current_seq = current_seq.max(seq);
                     let Some(mut event) = maybe_event else {
                         continue;
                     };
@@ -7531,7 +7957,7 @@ pub fn stream_local_run_events(
             live_run_id,
             replay_end_seq,
         ),
-        |(mut rx, seen_opt, mut catchup_rx, live_state, live_run_id, replay_end_seq)| async move {
+        move |(mut rx, seen_opt, mut catchup_rx, live_state, live_run_id, replay_end_seq)| async move {
             let mut seen_seq = seen_opt.unwrap_or_else(|| replay_end_seq.load(Ordering::SeqCst));
             if let Some(mut crx) = catchup_rx.take() {
                 if let Some((seq, frame)) = crx.recv().await {
@@ -7580,11 +8006,12 @@ pub fn stream_local_run_events(
                                 let c_run_id = live_run_id.clone();
                                 let c_after = seen_seq;
                                 tokio::task::spawn_blocking(move || {
-                                    let scan = {
-                                        let handle = c_state.runs.handle(&c_state, &c_run_id);
-                                        let _guard = handle.event_file_lock.lock().unwrap();
-                                        persisted_event_scan(&c_state, &c_run_id, c_after).ok()
-                                    };
+                                    let handle = c_state.runs.handle(&c_state, &c_run_id);
+                                    let scan = locked_persisted_event_scan(
+                                        &c_state, &c_run_id, &handle, c_after,
+                                    )
+                                    .ok();
+                                    let mut split_compacted = false;
                                     for (seq, maybe_ev) in scan.into_iter().flatten() {
                                         if ctx.is_closed() {
                                             return;
@@ -7592,11 +8019,160 @@ pub fn stream_local_run_events(
                                         let Some(ev) = maybe_ev else {
                                             continue;
                                         };
+                                        if splits_compacted_event(&ev, seq, c_after) {
+                                            split_compacted = true;
+                                            break;
+                                        }
                                         let et = ev["event_type"].as_str().unwrap_or("run.event");
                                         let frame = format_sse_frame(et, Some(seq), &ev);
                                         if ctx.blocking_send((seq, frame)).is_err() {
                                             return;
                                         }
+                                    }
+                                    if split_compacted {
+                                        if ctx
+                                            .blocking_send((
+                                                0,
+                                                format_sse_frame(
+                                                    "replay.reset",
+                                                    None,
+                                                    &json!({"last_seq": 0}),
+                                                ),
+                                            ))
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                        let hydration =
+                                            load_graph_replay_hydration(&c_state, &c_run_id);
+                                        let mut seen = HydrationSeen::default();
+                                        let mut reset_seq = 0u64;
+                                        let mut batch = Vec::new();
+                                        let reset_scan = locked_persisted_event_scan(
+                                            &c_state, &c_run_id, &handle, 0,
+                                        )
+                                        .ok();
+                                        for (seq, maybe_ev) in reset_scan.into_iter().flatten() {
+                                            if ctx.is_closed() {
+                                                return;
+                                            }
+                                            reset_seq = reset_seq.max(seq);
+                                            let Some(mut ev) = maybe_ev else {
+                                                continue;
+                                            };
+                                            if let Some(h) = hydration.as_ref() {
+                                                enrich_replay_event(&mut ev, h, &mut seen);
+                                            }
+                                            if batch_replay {
+                                                batch.push(ev);
+                                                if batch.len() < REPLAY_BATCH_SIZE {
+                                                    continue;
+                                                }
+                                                let last_seq = batch
+                                                    .last()
+                                                    .and_then(|ev| ev["seq"].as_u64())
+                                                    .unwrap_or(seq);
+                                                if ctx
+                                                    .blocking_send((
+                                                        last_seq,
+                                                        format_sse_frame(
+                                                            "replay.batch",
+                                                            Some(last_seq),
+                                                            &json!({"events": batch, "last_seq": last_seq}),
+                                                        ),
+                                                    ))
+                                                    .is_err()
+                                                {
+                                                    return;
+                                                }
+                                                batch.clear();
+                                            } else {
+                                                let et =
+                                                    ev["event_type"].as_str().unwrap_or("run.event");
+                                                let frame =
+                                                    format_sse_frame(et, ev["seq"].as_u64(), &ev);
+                                                if ctx.blocking_send((seq, frame)).is_err() {
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        if reset_seq > 0
+                                            && let Some(h) = hydration.as_ref()
+                                        {
+                                            for ev in hydration_tail_events(
+                                                &c_run_id, reset_seq, h, &seen,
+                                            ) {
+                                                if ctx.is_closed() {
+                                                    return;
+                                                }
+                                                if batch_replay {
+                                                    batch.push(ev);
+                                                    if batch.len() < REPLAY_BATCH_SIZE {
+                                                        continue;
+                                                    }
+                                                    let last_seq = batch
+                                                        .last()
+                                                        .and_then(|ev| ev["seq"].as_u64())
+                                                        .unwrap_or(reset_seq);
+                                                    if ctx
+                                                        .blocking_send((
+                                                            last_seq,
+                                                            format_sse_frame(
+                                                                "replay.batch",
+                                                                Some(last_seq),
+                                                                &json!({"events": batch, "last_seq": last_seq}),
+                                                            ),
+                                                        ))
+                                                        .is_err()
+                                                    {
+                                                        return;
+                                                    }
+                                                    batch.clear();
+                                                } else {
+                                                    let et = ev["event_type"]
+                                                        .as_str()
+                                                        .unwrap_or("run.event");
+                                                    let frame = format_sse_frame(
+                                                        et,
+                                                        ev["seq"].as_u64(),
+                                                        &ev,
+                                                    );
+                                                    if ctx
+                                                        .blocking_send((reset_seq, frame))
+                                                        .is_err()
+                                                    {
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !batch.is_empty() {
+                                            let last_seq = batch
+                                                .last()
+                                                .and_then(|ev| ev["seq"].as_u64())
+                                                .unwrap_or(reset_seq);
+                                            if ctx
+                                                .blocking_send((
+                                                    last_seq,
+                                                    format_sse_frame(
+                                                        "replay.batch",
+                                                        Some(last_seq),
+                                                        &json!({"events": batch, "last_seq": last_seq}),
+                                                    ),
+                                                ))
+                                                .is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                        let _ = ctx.blocking_send((
+                                            reset_seq,
+                                            format_sse_frame(
+                                                "replay.complete",
+                                                None,
+                                                &json!({"last_seq": reset_seq}),
+                                            ),
+                                        ));
                                     }
                                 });
                                 if let Some((seq, frame)) = crx.recv().await {
@@ -8473,5 +9049,160 @@ mod tests {
         assert_eq!(ev["payload"]["required_pocs"], json!(["poc-1"]));
         assert_eq!(ev["payload"]["route_hash"], "route-sign");
         assert_eq!(ev["payload"]["lane_key"], "lane-sign");
+    }
+
+    #[tokio::test]
+    async fn lossless_delta_coalescing_flushes_and_delete_run_cleans_tables() {
+        let (_dir, state) = test_state();
+        let run_id = "run-coalesce-clean";
+        ensure_run_record(&state, run_id).unwrap();
+
+        emit_event(&state, run_id, Some("worker-1"), "text.delta", json!({"text": "Hello, "}));
+        emit_event(&state, run_id, Some("worker-1"), "text.delta", json!({"text": "world!"}));
+        emit_event(&state, run_id, Some("worker-1"), "reasoning.delta", json!({"text": "Think"}));
+        emit_event(&state, run_id, Some("worker-1"), "reasoning.delta", json!({"text": " more"}));
+
+        let events = read_jsonl_events(&state, run_id);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["event_type"], "text.delta");
+        assert_eq!(events[0]["payload"]["text"], "Hello, world!");
+        assert_eq!(events[1]["event_type"], "reasoning.delta");
+        assert_eq!(events[1]["payload"]["text"], "Think more");
+
+        let vault_obj = native_chat::state_dir(&state).join("run-vault").join(run_id).join("objects");
+        fs::create_dir_all(&vault_obj).unwrap();
+        fs::write(vault_obj.join("obj1"), b"data").unwrap();
+
+        state.store.put("run_terminal_receipts", "tr1", &json!({"run_id": run_id})).unwrap();
+        state.store.put("run_execution_commands", "ec1", &json!({"run_id": run_id})).unwrap();
+        state.store.put("run_progress", run_id, &json!({"run_id": run_id})).unwrap();
+        state.store.put("run_target_restarts", &format!("{run_id}:w1:1"), &json!({"ok": true})).unwrap();
+        state.store.put("runner_commands", "rc1", &json!({"run_id": run_id})).unwrap();
+        state.store.put("runner_controller_runs", &format!("{run_id}:1"), &json!({"run_id": run_id, "state": "stopped"})).unwrap();
+
+        let resp = delete_run_inner(state.clone(), run_id.to_owned(), None).await;
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert!(!native_chat::state_dir(&state).join("run-vault").join(run_id).exists());
+        assert!(state.store.get("run_terminal_receipts", "tr1").unwrap().is_none());
+        assert!(state.store.get("run_execution_commands", "ec1").unwrap().is_none());
+        assert!(state.store.get("run_progress", run_id).unwrap().is_none());
+        assert!(state.store.get("run_target_restarts", &format!("{run_id}:w1:1")).unwrap().is_none());
+        assert!(state.store.get("runner_commands", "rc1").unwrap().is_none());
+        assert!(state.store.get("runner_controller_runs", &format!("{run_id}:1")).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn stream_local_run_events_flushes_without_deadlock_and_resets_split_compacted_cursor() {
+        use futures_util::StreamExt;
+
+        let (_dir, state) = test_state();
+        let run_id = "run-stream-coalesce-cursor";
+        ensure_run_record(&state, run_id).unwrap();
+
+        let e1 = emit_event(&state, run_id, Some("worker-1"), "text.delta", json!({"text": "Hello, "}));
+        let e2 = emit_event(&state, run_id, Some("worker-1"), "text.delta", json!({"text": "world!"}));
+        let e3 = emit_event(&state, run_id, Some("worker-1"), "reasoning.delta", json!({"text": "Think"}));
+        let e4 = emit_event(&state, run_id, Some("worker-1"), "reasoning.delta", json!({"text": " more"}));
+        assert_eq!(e1["seq"], 1);
+        assert_eq!(e2["seq"], 2);
+        assert_eq!(e3["seq"], 3);
+        assert_eq!(e4["seq"], 4);
+
+        async fn read_replay_frames(resp: Response) -> Vec<String> {
+            let mut stream = resp.into_body().into_data_stream();
+            let mut frames = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let next = tokio::time::timeout_at(deadline, stream.next())
+                    .await
+                    .expect("SSE replay timed out (possible deadlock)");
+                let Some(Ok(chunk)) = next else {
+                    break;
+                };
+                let text = String::from_utf8_lossy(&chunk).into_owned();
+                let done = text.contains("event: replay.complete\n");
+                frames.push(text);
+                if done {
+                    break;
+                }
+            }
+            frames
+        }
+
+        let frames_zero = read_replay_frames(stream_local_run_events(
+            state.clone(),
+            run_id.to_owned(),
+            0,
+            true,
+        ))
+        .await;
+        let joined_zero = frames_zero.concat();
+        assert!(!joined_zero.contains("event: replay.reset\n"));
+        assert!(joined_zero.contains("Hello, world!"));
+        assert!(joined_zero.contains("Think more"));
+        assert!(joined_zero.contains("event: replay.complete\n"));
+
+        let frames_split = read_replay_frames(stream_local_run_events(
+            state.clone(),
+            run_id.to_owned(),
+            1,
+            true,
+        ))
+        .await;
+        let joined_split = frames_split.concat();
+        assert!(
+            joined_split.contains("event: replay.reset\n"),
+            "expected replay.reset when cursor splits compacted event: {joined_split}"
+        );
+        assert_eq!(
+            joined_split.matches("Hello, world!").count(),
+            1,
+            "rebuilt stream should contain coalesced text exactly once: {joined_split}"
+        );
+        assert!(joined_split.contains("Think more"));
+        assert!(joined_split.contains("\"last_seq\":4"));
+
+        let frames_boundary = read_replay_frames(stream_local_run_events(
+            state.clone(),
+            run_id.to_owned(),
+            2,
+            true,
+        ))
+        .await;
+        let joined_boundary = frames_boundary.concat();
+        assert!(
+            !joined_boundary.contains("event: replay.reset\n"),
+            "unexpected replay.reset at exact coalesced boundary: {joined_boundary}"
+        );
+        assert!(!joined_boundary.contains("Hello, world!"));
+        assert!(joined_boundary.contains("Think more"));
+        assert!(joined_boundary.contains("\"last_seq\":4"));
+    }
+
+    #[tokio::test]
+    async fn flush_expired_and_all_pending_events_persist_without_followup_event() {
+        let (_dir, state) = test_state();
+        let run_id = "run-pending-timer-flush";
+        ensure_run_record(&state, run_id).unwrap();
+
+        emit_event(&state, run_id, Some("worker-1"), "text.delta", json!({"text": "stall-a"}));
+        let jsonl_path = session_dir(&state, run_id).join("events.jsonl");
+        let before = fs::read_to_string(&jsonl_path).unwrap_or_default();
+        assert!(!before.contains("stall-a"));
+
+        flush_expired_pending_events(&state, Duration::from_secs(60));
+        let still_buffered = fs::read_to_string(&jsonl_path).unwrap_or_default();
+        assert!(!still_buffered.contains("stall-a"));
+
+        flush_expired_pending_events(&state, Duration::ZERO);
+        let after_expired = fs::read_to_string(&jsonl_path).unwrap();
+        assert!(after_expired.contains("stall-a"));
+
+        emit_event(&state, run_id, Some("worker-1"), "text.delta", json!({"text": "shutdown-b"}));
+        flush_all_pending_events(&state);
+        let after_all = fs::read_to_string(&jsonl_path).unwrap();
+        assert!(after_all.contains("shutdown-b"));
     }
 }

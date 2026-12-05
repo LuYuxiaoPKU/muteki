@@ -1,9 +1,7 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import Link, { useParams, useRouter } from "@/lib/navigation";
 import { Button, Dialog, Tabs, TabsList, TabsTrigger, toast } from "@muteki/ui";
 
 import { CollaborationSkeleton } from "@/components/collaboration/CollaborationSkeleton";
@@ -27,9 +25,8 @@ import { CTF_DEMO_NOTICE, ctfDemoDeck } from "@/lib/ctfDemoRun";
 import { toWorkerIdentity, workerDisplayName } from "@/lib/workers";
 
 
-const AgentCollaborationCanvas = dynamic(
-  () => import("@/components/AgentCollaborationCanvas").then((module) => module.AgentCollaborationCanvas),
-  { ssr: false, loading: () => <CollaborationSkeleton /> },
+const AgentCollaborationCanvas = lazy(
+  () => import("@/components/AgentCollaborationCanvas").then((module) => ({ default: module.AgentCollaborationCanvas })),
 );
 
 // The canvas rebuilds its node/edge model from the deck; sample the streaming
@@ -99,10 +96,6 @@ function CollaborationPage() {
     const siblings = workerIds(current).map((id) => toWorkerIdentity(id, current.lanes[id]));
     setKillConfirm({ id: solverId, label: workerDisplayName(solverId, toWorkerIdentity(solverId, current.lanes[solverId]), siblings).title });
   }, [demoDeck, demoNotice]);
-  const onOpenTimeline = useCallback((id: string) => go(toRuntime("timeline", ["speaker", id])), [go, toRuntime]);
-  const onOpenWorker = useCallback((id: string) => go(toRuntime("workers", ["worker", id])), [go, toRuntime]);
-  const onOpenFact = useCallback((seq: number) => go(toRuntime("evidence", ["fact", seq])), [go, toRuntime]);
-  const onOpenPoc = useCallback((id: string) => go(toRuntime("pocs", ["poc", id])), [go, toRuntime]);
   const confirmKill = async () => {
     if (!killConfirm || killBusy || !runId) return;
     setKillBusy(true);
@@ -121,7 +114,7 @@ function CollaborationPage() {
     <div className="collab-page">
       <div className="collab-page-bar">
         <Link href={conversationPath} className="collab-page-back" aria-label={t("collabPage.back")} title={t("collabPage.back")}>
-          <Icon name="chevronLeft" size={15} />
+          <Icon name="chevronLeft" size={16} />
         </Link>
         <div className="collab-page-context">
           <span className="collab-page-title" title={title}>{title}</span>
@@ -152,18 +145,20 @@ function CollaborationPage() {
       </div>
       <div className="collab-page-body" aria-busy={loading || undefined}>
         {loading ? <CollaborationSkeleton /> : (
-          <AgentCollaborationCanvas
-            deck={deck}
-            running={running}
-            onKillWorker={onKillWorker}
-            onSpawnWorker={onSpawnWorker}
-            onOpenTimeline={onOpenTimeline}
-            onOpenWorker={onOpenWorker}
-            onOpenFact={onOpenFact}
-            onOpenPoc={onOpenPoc}
-            focusAgent={initialFocus.current.agent}
-            focusKnowledge={initialFocus.current.knowledge}
-          />
+          <Suspense fallback={<CollaborationSkeleton />}>
+            <AgentCollaborationCanvas
+              deck={deck}
+              running={running}
+              onKillWorker={onKillWorker}
+              onSpawnWorker={onSpawnWorker}
+              onOpenTimeline={(id) => go(toRuntime("timeline", ["speaker", id]))}
+              onOpenWorker={(id) => go(toRuntime("workers", ["worker", id]))}
+              onOpenFact={(seq) => go(toRuntime("evidence", ["fact", seq]))}
+              onOpenPoc={(id) => go(toRuntime("pocs", ["poc", id]))}
+              focusAgent={initialFocus.current.agent}
+              focusKnowledge={initialFocus.current.knowledge}
+            />
+          </Suspense>
         )}
       </div>
       <Dialog

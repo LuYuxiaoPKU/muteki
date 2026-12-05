@@ -268,25 +268,25 @@ function AgentBadges({
     <span className="collab-agent-badges">
       {anomaly && (
         <span className="collab-agent-badge danger" title={anomalyReason || undefined}>
-          <Icon name="alert" size={10} />
+          <Icon name="alert" size={12} />
           {anomalyReason ? <b>{anomalyReason}</b> : null}
         </span>
       )}
       {hitl > 0 && (
         <span className="collab-agent-badge" title={t("collab.pendingHitl", { n: hitl })}>
-          <Icon name="help" size={10} />
+          <Icon name="help" size={12} />
           <b>{hitl}</b>
         </span>
       )}
       {degraded > 0 && (
         <span className="collab-agent-badge" title={t("collab.degradedEngines", { n: degraded })}>
-          <Icon name="alert" size={10} />
+          <Icon name="alert" size={12} />
           <b>{degraded}</b>
         </span>
       )}
       {preflight > 0 && (
         <span className="collab-agent-badge danger" title={t("collab.preflightFailures", { n: preflight })}>
-          <Icon name="xCircle" size={10} />
+          <Icon name="xCircle" size={12} />
           <b>{preflight}</b>
         </span>
       )}
@@ -357,16 +357,16 @@ export function AgentNodeCard({ data }: NodeProps<AgentFlowNode>) {
               <>
                 <div className="collab-agent-intent" title={data.intentTitle || data.intentText}><span>{highlight(data.intentText, q)}</span></div>
                 <div className="collab-agent-activity">
-                  <Icon name={data.latestActivity ? "terminal" : "clock"} size={11} />
+                  <Icon name={data.latestActivity ? "terminal" : "clock"} size={12} />
                   <span>{data.latestActivity || "—"}</span>
                   {isCollaborationWorker(data) && (data.live || data.selected) && <AgentSparkline events={data.sparklineEvents} tokens={data.sparklineTokens} partial={data.sparklinePartial} />}
                 </div>
                 {isCollaborationWorker(data) && <div className="collab-agent-foot">
-                  {data.facts > 0 && <span className="ok"><Icon name="check" size={10} />{data.facts}</span>}
-                  {data.canvasMode === "ctf" && data.observations > 0 && <span className="warn"><Icon name="help" size={10} />{data.observations}</span>}
-                  {data.canvasMode !== "ctf" && data.candidates > 0 && <span className="warn"><Icon name="help" size={10} />{data.candidates}</span>}
-                  {data.deadEnds > 0 && <span className="bad"><Icon name="x" size={10} />{data.deadEnds}</span>}
-                  {data.canvasMode !== "ctf" && data.locks > 0 && <span className="warn"><Icon name="lock" size={10} />{data.locks}</span>}
+                  {data.facts > 0 && <span className="ok"><Icon name="check" size={12} />{data.facts}</span>}
+                  {data.canvasMode === "ctf" && data.observations > 0 && <span className="warn"><Icon name="help" size={12} />{data.observations}</span>}
+                  {data.canvasMode !== "ctf" && data.candidates > 0 && <span className="warn"><Icon name="help" size={12} />{data.candidates}</span>}
+                  {data.deadEnds > 0 && <span className="bad"><Icon name="x" size={12} />{data.deadEnds}</span>}
+                  {data.canvasMode !== "ctf" && data.locks > 0 && <span className="warn"><Icon name="lock" size={12} />{data.locks}</span>}
                   <ElapsedTime start={data.startedAt} end={data.endedAt} live={data.live} />
                 </div>}
                 {data.workItems.length > 0 && (
@@ -399,10 +399,10 @@ export function AgentNodeCard({ data }: NodeProps<AgentFlowNode>) {
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => { event.stopPropagation(); selectPreviewKnowledge(row.id); }}
                 >
-                  <Icon name={knowledgeIcon(row.kind)} size={13} />
+                  <Icon name={knowledgeIcon(row.kind)} size={14} />
                   <span>{row.title}</span>
                   <b>{row.statusKey ? t(row.statusKey) : row.status || knowledgeLabel(row.kind, t, data.canvasMode)}</b>
-                  <Icon name="chevronRight" size={11} />
+                  <Icon name="chevronRight" size={12} />
                 </button>
               ))}
               {hiddenItems > 0 && (
@@ -472,7 +472,7 @@ export function CoordinatorNodeCard({ data }: NodeProps<CoordinatorFlowNode>) {
           </div>
           <div className="collab-coordinator-foot">
             <span className="collab-coordinator-activity">
-              <Icon name="radio" size={11} />
+              <Icon name="radio" size={12} />
               <span>{data.latestActivity || "—"}</span>
             </span>
             <ElapsedTime start={data.startedAt} end={data.endedAt} live={data.live} />

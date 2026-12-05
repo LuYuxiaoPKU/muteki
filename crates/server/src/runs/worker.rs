@@ -535,7 +535,6 @@ fn emit_start_event_once(
     }
 }
 
-// Carried forward from the final legacy Python Worker prompt.
 #[path = "ctf/prompts.rs"]
 mod ctf_prompts;
 #[path = "pentest/prompts.rs"]
@@ -1668,6 +1667,15 @@ fn store_artifact(
     let mut candidate = reserve_artifact_sequence(&arts_dir, seq.max(1))?;
     loop {
         let art_id = format!("art-{candidate}");
+        if ["json", "png", "jpg", "jpeg", "webp", "gif"]
+            .iter()
+            .any(|ext| arts_dir.join(format!("{art_id}.{ext}")).exists())
+        {
+            candidate = candidate
+                .checked_add(1)
+                .ok_or_else(|| std::io::Error::other("artifact id space exhausted"))?;
+            continue;
+        }
         let path = arts_dir.join(format!("{art_id}.json"));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -1775,15 +1783,9 @@ pub(super) fn store_poc_image(
     let mut candidate = seq.max(1);
     loop {
         let artifact_id = format!("art-{candidate}");
-        if std::fs::read_dir(&root)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(&format!("{artifact_id}."))
-            })
+        if ["json", "png", "jpg", "jpeg", "webp", "gif"]
+            .iter()
+            .any(|ext| root.join(format!("{artifact_id}.{ext}")).exists())
         {
             candidate = candidate
                 .checked_add(1)
