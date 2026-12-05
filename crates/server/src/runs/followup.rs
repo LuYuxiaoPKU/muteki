@@ -167,10 +167,10 @@ impl Job {
             let used = self
                 .state
                 .store
-                .list("run_usage_invocations")
+                .list_run_usage_invocations(&self.run)
                 .map_err(storage)?
                 .iter()
-                .filter(|r| r["run_id"] == self.run && r["actor_kind"] == "auxiliary")
+                .filter(|r| r["actor_kind"] == "auxiliary")
                 .filter_map(|r| r["totals"]["usd"].as_f64())
                 .sum::<f64>();
             if used >= limit {

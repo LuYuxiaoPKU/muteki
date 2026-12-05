@@ -76,7 +76,7 @@ pub(super) fn publish(state:&AppState,id:&str,requested:bool)->Result<Value,Stri
     let old=state.store.get("run_progress",id).map_err(|e|e.to_string())?;
     let mut projection:Projection=old.clone().map(serde_json::from_value).transpose().map_err(|e|e.to_string())?.unwrap_or_default();
     if projection.mode.is_empty(){projection.mode=run["mode"].as_str().unwrap_or("ctf").into();}if projection.phase.is_empty(){projection.phase="running".into();}
-    for event in persisted_event_iter(state,id)?{projection.observe(&event);}
+    for (_seq, event) in persisted_event_scan(state,id,projection.scanned_seq)?{if let Some(event)=event{projection.observe(&event);}}
     for key in ["confirmed","active","blocked","next"]{projection.sections.entry(key.into()).or_default();}
     let terminal=matches!(projection.phase.as_str(),"solved"|"goal_met"|"finished"|"failed");
     let kind=if !projection.urgent.is_empty(){projection.urgent.as_str()}else if requested{"requested"}else{"periodic"};

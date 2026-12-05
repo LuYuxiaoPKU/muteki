@@ -206,6 +206,7 @@ pub struct RunHandle {
     pub bus: broadcast::Sender<Value>,
     pub seq: AtomicU64,
     event_file_lock: Mutex<()>,
+    event_file: Mutex<Option<fs::File>>,
     terminal_publication: Mutex<()>,
     progress_lock: Mutex<()>,
     usage_lock: Mutex<()>,
@@ -250,6 +251,7 @@ impl Default for RunHandle {
             bus,
             seq: AtomicU64::new(0),
             event_file_lock: Mutex::new(()),
+            event_file: Mutex::new(None),
             terminal_publication: Mutex::new(()),
             progress_lock: Mutex::new(()),
             usage_lock: Mutex::new(()),
@@ -1496,6 +1498,100 @@ pub fn emit_event(
     emit_event_with_metadata(state, run_id, solver_id, event_type, payload, None)
 }
 
+struct ReasoningBatch {
+    text: String,
+    last: std::time::Instant,
+}
+
+/// Reasoning arrives as one streamed chunk per token; persisting each chunk
+/// separately makes them ~92% of the event log and of the per-event store
+/// reads. Chunks are merged per Run/Worker and flushed on a short timer, on
+/// size, or right before the next non-reasoning event so ordering holds.
+static REASONING_BATCHES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, ReasoningBatch>>,
+> = std::sync::OnceLock::new();
+const REASONING_FLUSH_MS: u64 = 400;
+const REASONING_FLUSH_BYTES: usize = 4096;
+
+fn reasoning_flush_ms() -> u64 {
+    static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("MUTEKI_REASONING_FLUSH_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (40..=5000).contains(value))
+            .unwrap_or(REASONING_FLUSH_MS)
+    })
+}
+
+fn reasoning_flush_bytes() -> usize {
+    static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("MUTEKI_REASONING_FLUSH_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| (512..=65536).contains(value))
+            .unwrap_or(REASONING_FLUSH_BYTES)
+    })
+}
+
+fn reasoning_batches() -> &'static std::sync::Mutex<std::collections::HashMap<String, ReasoningBatch>> {
+    REASONING_BATCHES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn reasoning_key(run_id: &str, solver_id: Option<&str>) -> String {
+    format!("{run_id}\u{0}{}", solver_id.unwrap_or(""))
+}
+
+/// Emit any buffered reasoning for this Run/Worker before a later event of the
+/// same stream, keeping the per-Worker order.
+fn flush_reasoning(state: &AppState, run_id: &str, solver_id: Option<&str>) {
+    let taken = reasoning_batches()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&reasoning_key(run_id, solver_id)));
+    if let Some(batch) = taken.filter(|batch| !batch.text.is_empty()) {
+        let payload = json!({"text":batch.text, "delta":batch.text});
+        let _ = emit_event_direct(state, run_id, solver_id, "reasoning.delta", payload, None);
+    }
+}
+
+/// Timer flush for Workers that stay silent after streaming a last chunk.
+pub(crate) fn flush_due_reasoning(state: &AppState) {
+    let now = std::time::Instant::now();
+    let due = {
+        let Ok(mut map) = reasoning_batches().lock() else { return };
+        let keys = map
+            .iter()
+            .filter(|(_, batch)| now.duration_since(batch.last).as_millis() as u64 >= reasoning_flush_ms())
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .filter_map(|key| map.remove(&key).map(|batch| (key, batch)))
+            .collect::<Vec<_>>()
+    };
+    for (key, batch) in due {
+        if batch.text.is_empty() {
+            continue;
+        }
+        let Some((run_id, solver)) = key.split_once('\u{0}') else { continue };
+        let solver = (!solver.is_empty()).then_some(solver);
+        let payload = json!({"text":batch.text, "delta":batch.text});
+        let _ = emit_event_direct(state, run_id, solver, "reasoning.delta", payload, None);
+    }
+}
+
+pub(crate) fn spawn_reasoning_flusher(state: std::sync::Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_millis(80));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            flush_due_reasoning(&state);
+        }
+    });
+}
+
 /// Parsed `runs` documents shared by hot read paths. Entries are keyed by the
 /// store identity and the runs-collection revision, so a run write is visible
 /// to the next read while repeated reads stop re-parsing the whole document.
@@ -1538,6 +1634,47 @@ pub fn emit_event_with_metadata(
     run_id: &str,
     solver_id: Option<&str>,
     event_type: &str,
+    payload: Value,
+    metadata: Option<&Value>,
+) -> Value {
+    if event_type == "reasoning.delta" {
+        let text = payload["text"]
+            .as_str()
+            .or_else(|| payload["delta"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        if !text.is_empty() {
+            let key = reasoning_key(run_id, solver_id);
+            let full = {
+                let Ok(mut map) = reasoning_batches().lock() else {
+                    return emit_event_direct(state, run_id, solver_id, event_type, payload, metadata);
+                };
+                let batch = map.entry(key.clone()).or_insert_with(|| ReasoningBatch {
+                    text: String::new(),
+                    last: std::time::Instant::now(),
+                });
+                batch.text.push_str(&text);
+                batch.last = std::time::Instant::now();
+                if batch.text.len() < reasoning_flush_bytes() {
+                    return json!({"event_type":event_type,"run_id":run_id,"queued":true});
+                }
+                map.remove(&key).map(|batch| batch.text)
+            };
+            let text = full.unwrap_or(text);
+            let payload = json!({"text":text, "delta":text});
+            return emit_event_direct(state, run_id, solver_id, event_type, payload, metadata);
+        }
+    } else {
+        flush_reasoning(state, run_id, solver_id);
+    }
+    emit_event_direct(state, run_id, solver_id, event_type, payload, metadata)
+}
+
+fn emit_event_direct(
+    state: &AppState,
+    run_id: &str,
+    solver_id: Option<&str>,
+    event_type: &str,
     mut payload: Value,
     metadata: Option<&Value>,
 ) -> Value {
@@ -1572,7 +1709,7 @@ pub fn emit_event_with_metadata(
         cost.total_usd += if usd >= previous { usd - previous } else { usd };
     }
     if event_type == "tool.result" {
-        if let Err(error) = evidence::attach(state, run_id, solver_id, &mut payload) {
+        if let Err(error) = evidence::attach(state, run_id, solver_id, &run_doc, &mut payload) {
             return json!({"event_type":event_type,"run_id":run_id,"solver_id":solver_id,"persisted":false,"error":error});
         }
     }
@@ -1611,17 +1748,22 @@ pub fn emit_event_with_metadata(
         let _ = fs::create_dir_all(&sdir);
     }
     let jsonl_path = sdir.join("events.jsonl");
-    let mut persisted = if (!is_auxiliary_event || sdir.is_dir())
-        && let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(jsonl_path)
-    {
-        let line = format!("{ev}\n");
-        file.write_all(line.as_bytes()).is_ok()
-    } else {
-        false
-    };
+    let mut persisted = false;
+    if !is_auxiliary_event || sdir.is_dir() {
+        let mut cached = handle.event_file.lock().unwrap();
+        if cached.is_none() {
+            if let Ok(file) = OpenOptions::new().create(true).append(true).open(jsonl_path) {
+                *cached = Some(file);
+            }
+        }
+        if let Some(file) = cached.as_mut() {
+            let line = format!("{ev}\n");
+            persisted = file.write_all(line.as_bytes()).is_ok();
+            if !persisted {
+                *cached = None;
+            }
+        }
+    }
     if !persisted && is_auxiliary_event {
         match state
             .store
@@ -1631,9 +1773,12 @@ pub fn emit_event_with_metadata(
             Err(error) => tracing::error!(%error,run_id,seq,"Followup event persistence failed"),
         }
     }
+    let has_src_task = run_doc["src_task_id"].as_str().is_some_and(|value| !value.trim().is_empty());
     if persisted {
-        if let Err(error) = src_api::run_projection::consume(state, run_id, &ev) {
-            tracing::warn!(run_id, %error, "SRC Run event projection remains pending");
+        if has_src_task {
+            if let Err(error) = src_api::run_projection::consume(state, run_id, &ev) {
+                tracing::warn!(run_id, %error, "SRC Run event projection remains pending");
+            }
         }
     } else {
         tracing::error!(run_id, seq, "Run event could not be persisted");
@@ -1641,7 +1786,9 @@ pub fn emit_event_with_metadata(
     drop(file_guard);
 
     if persisted {
-        let _ = handle.bus.send(ev.clone());
+        if handle.bus.receiver_count() > 0 {
+            let _ = handle.bus.send(ev.clone());
+        }
         state.run_progress.observe(run_id, &ev);
     } else {
         ev["persisted"] = json!(false);

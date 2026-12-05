@@ -14,6 +14,7 @@ pub async fn sweep(state:&Arc<AppState>)->Result<Value,String>{
         let archive_days=policy["archive_after_days"].as_u64().filter(|n|(1..=3650).contains(n)).ok_or("Invalid archive retention interval")?;
         let delete_days=policy["delete_after_days"].as_u64().filter(|n|(1..=3650).contains(n)).ok_or("Invalid delete retention interval")?;
         if policy["archive_enabled"]==true&&policy["delete_enabled"]==true&&delete_days<=archive_days{return Err("Delete retention must follow archive retention".into());}
+        if policy["archive_enabled"]!=true&&policy["delete_enabled"]!=true{continue;}
         let activity=last_persisted_activity(state,id).await?;
         if activity<=0.||activity>at{continue;}
         let idle=at-activity;

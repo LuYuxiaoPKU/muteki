@@ -66,6 +66,7 @@ pub async fn activate(state:Arc<AppState>)->Result<(),String>{
         crate::runs::start_control_recovery_loop(state.clone());
         crate::runner_remote::controller::spawn_recovery(state.clone());
         crate::runs::progress::spawn(state.clone());
+        crate::runs::spawn_reasoning_flusher(state.clone());
         tokio::spawn(crate::control_tools::watch_loop(state.clone()));
     }
     crate::business::activate(state.clone());

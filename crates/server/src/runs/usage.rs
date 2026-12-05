@@ -87,8 +87,8 @@ pub(super) fn record(state:&AppState,run_id:&str,invocation:&str,spec:&worker::W
         for field in COUNTERS{history[field]=total[field].clone();}
         if state.store.put_many_if(&[("run_usage_invocations",&key,before.as_ref())],&[("run_usage_invocations",&key,&record),("usage_history",&key,&history)]).map_err(|e|e.to_string())?{
 
-            let rows=state.store.list("run_usage_invocations").map_err(|e|e.to_string())?;
-            let (all,auxiliary):(Vec<_>,Vec<_>)=rows.into_iter().filter(|row|row["run_id"]==run_id).partition(|row|main_invocation(row));
+            let rows=state.store.list_run_usage_invocations(run_id).map_err(|e|e.to_string())?;
+            let (all,auxiliary):(Vec<_>,Vec<_>)=rows.into_iter().partition(|row|main_invocation(row));
             let known=all.iter().filter_map(|row|number(&row["totals"]["usd"])).collect::<Vec<_>>();let amount=(!known.is_empty()).then(||known.iter().sum::<f64>());
             let partial=all.iter().any(|row|row["totals"]["cost_status"]!="known");let mut aggregate=json!({"usd":amount,"cost_status":if partial{"partial"}else{"known"},"invocations":all.len()});
             for field in COUNTERS{let values=all.iter().filter_map(|row|number(&row["totals"][field])).collect::<Vec<_>>();aggregate[field]=if values.is_empty(){Value::Null}else{json!(values.iter().sum::<f64>())};}
@@ -171,12 +171,12 @@ fn normalize_usage(raw:&Value,engine:&str)->Value{
 }
 
 pub(super) fn cost_coverage(state:&AppState,run_id:&str)->Result<Value,String>{
-    let rows=state.store.list("run_usage_invocations").map_err(|e|e.to_string())?.into_iter().filter(|row|row["run_id"]==run_id&&main_invocation(row)).collect::<Vec<_>>();
+    let rows=state.store.list_run_usage_invocations(run_id).map_err(|e|e.to_string())?.into_iter().filter(|row|main_invocation(row)).collect::<Vec<_>>();
     Ok(json!({"known":rows.iter().all(|row|row["totals"]["cost_status"]=="known"),"unknown_invocations":rows.iter().filter(|row|row["totals"]["cost_status"]!="known").map(|row|row["invocation_id"].clone()).collect::<Vec<_>>()}))
 }
 
 pub(super) fn restore(state:&AppState,run_id:&str)->Result<(),String>{
-    let records=state.store.list("run_usage_invocations").map_err(|e|e.to_string())?.into_iter().filter(|row|row["run_id"]==run_id&&main_invocation(row)).collect::<Vec<_>>();
+    let records=state.store.list_run_usage_invocations(run_id).map_err(|e|e.to_string())?.into_iter().filter(|row|main_invocation(row)).collect::<Vec<_>>();
     let mut total=records.iter().filter_map(|row|number(&row["totals"]["usd"])).sum::<f64>();
     if records.is_empty(){let mut latest=HashMap::new();for event in persisted_event_iter(state,run_id)?{if event["event_type"]=="cost.update"&&event["payload"]["scope"]!="auxiliary"{if let(Some(worker),Some(amount))=(event["solver_id"].as_str(),number(&event["payload"]["usd"])){latest.insert(worker.to_owned(),amount);}}}total=latest.values().sum();}
     state.runs.handle(state,run_id).cost_usage.lock().unwrap().total_usd=total;Ok(())

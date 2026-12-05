@@ -508,9 +508,19 @@ impl Store {
              CREATE TRIGGER IF NOT EXISTS runs_revision_delete AFTER DELETE ON documents WHEN OLD.collection='runs' BEGIN UPDATE runs_revision SET revision=revision+1 WHERE id=1; END;",
         )?;
         connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS pricing_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+             INSERT OR IGNORE INTO pricing_revision(id,revision) VALUES(1,0);
+             CREATE TRIGGER IF NOT EXISTS pricing_revision_insert AFTER INSERT ON documents WHEN NEW.collection IN ('pricing_live_cache','pricing_override','pricing_reference','import_metadata') BEGIN UPDATE pricing_revision SET revision=revision+1 WHERE id=1; END;
+             CREATE TRIGGER IF NOT EXISTS pricing_revision_update AFTER UPDATE OF value ON documents WHEN NEW.collection IN ('pricing_live_cache','pricing_override','pricing_reference','import_metadata') BEGIN UPDATE pricing_revision SET revision=revision+1 WHERE id=1; END;
+             CREATE TRIGGER IF NOT EXISTS pricing_revision_delete AFTER DELETE ON documents WHEN OLD.collection IN ('pricing_live_cache','pricing_override','pricing_reference','import_metadata') BEGIN UPDATE pricing_revision SET revision=revision+1 WHERE id=1; END;",
+        )?;
+        connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS documents_conversation_queue
              ON documents(json_array_length(value,'$.queue'), id)
-             WHERE collection='conversation_threads' AND json_array_length(value,'$.queue')>0;",
+             WHERE collection='conversation_threads' AND json_array_length(value,'$.queue')>0;
+             CREATE INDEX IF NOT EXISTS documents_run_usage_invocations_run
+             ON documents(json_extract(value,'$.run_id'))
+             WHERE collection='run_usage_invocations';",
         )?;
         connection.execute_batch(
             "BEGIN IMMEDIATE;
@@ -663,6 +673,19 @@ impl Store {
             row.get(0)
         })
     }
+    /// Monotonic revision of pricing inputs only. Usage writes bump
+    /// `data_revision` constantly but cannot change prices, so the parsed
+    /// pricing snapshot must not be invalidated by them.
+    pub fn pricing_revision(&self) -> rusqlite::Result<u64> {
+        let _connection_gate = self.document_gate.lock();
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        conn.query_row("SELECT revision FROM pricing_revision WHERE id=1", [], |row| {
+            row.get(0)
+        })
+    }
     pub(crate) fn read_committed(&self, collection: &str, id: &str) -> rusqlite::Result<Option<Value>> {
         let Some(connection) = &self.snapshot_connection else {
             return self.get(collection, id);
@@ -782,6 +805,20 @@ impl Store {
         let mut stmt = conn.prepare("SELECT value FROM documents INDEXED BY documents_competition_events_seq WHERE collection='competition_events_live' AND json_type(value,'$.global_seq')='integer' AND json_extract(value,'$.global_seq')>?1 ORDER BY json_extract(value,'$.global_seq') LIMIT ?2")?;
         let rows = stmt.query_map(params![after.min(i64::MAX as u64) as i64, limit.min(i64::MAX as usize) as i64], |row| decode(row.get(0)?))?;
         rows.collect()
+    }
+    pub fn list_run_usage_invocations(&self, run_id: &str) -> rusqlite::Result<Vec<Value>> {
+        let raw: Vec<String> = {
+            let _connection_gate = self.document_gate.lock();
+            let conn = self.connection.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let mut stmt = conn.prepare(
+                "SELECT value FROM documents INDEXED BY documents_run_usage_invocations_run
+                 WHERE collection='run_usage_invocations' AND json_extract(value,'$.run_id')=?1
+                 ORDER BY id",
+            )?;
+            let rows = stmt.query_map([run_id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        raw.into_iter().map(decode).collect()
     }
     pub fn list_for_run_ids(
         &self,

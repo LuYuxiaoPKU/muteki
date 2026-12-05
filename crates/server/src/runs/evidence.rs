@@ -15,10 +15,9 @@ pub(crate) fn verify(state:&AppState,run_id:&str,reference:&Value)->Result<Value
     if reference["sha256"].as_str().is_none_or(|v|v.len()!=64) || reference["sha256"]!=actual["sha256"] || reference["size"].as_u64()!=actual["size"].as_u64(){return Err("Evidence artifact is missing, changed, or has no recorded integrity proof".into());}
     Ok(value)
 }
-pub(super) fn attach(state:&AppState,run_id:&str,worker:Option<&str>,payload:&mut Value)->Result<(),String>{
+pub(super) fn attach(state:&AppState,run_id:&str,worker:Option<&str>,run:&Value,payload:&mut Value)->Result<(),String>{
     let id=payload["artifact_id"].as_str().ok_or("Tool event artifact missing")?;
     let(_,reference)=artifact(state,run_id,id)?;
-    let run=state.store.get("runs",run_id).map_err(|e|e.to_string())?.ok_or("Tool event Run missing")?;
     let intent=worker.and_then(|worker|state.runs.handle(state,run_id).workers.lock().unwrap().get(worker).map(|worker|worker.intent_id.clone()).or_else(||graph::SharedGraph::open(state,run_id).ok()?.all_intents().into_iter().find(|row|row["worker"]==worker&&row["status"]=="claimed").and_then(|row|row["intent_id"].as_str().map(str::to_owned))));
     payload["artifact_ref"]=reference;payload["worker_id"]=json!(worker);payload["intent_id"]=json!(intent);
     payload["target_epoch"]=run.get("target_epoch").cloned().unwrap_or_else(||run["execution_generation"].clone());

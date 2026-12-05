@@ -169,6 +169,7 @@ pub fn prepare(state: &AppState, run: &str, settings: &Value) -> Result<(), Stri
     let original = super::session_dir(state, run);
     let handle = state.runs.handle(state, run);
     let _guard = handle.event_file_lock.lock().unwrap();
+    drop(handle.event_file.lock().unwrap().take());
     (|| -> Result<(), String> {
         let saved = state.store.get(TABLE, run).map_err(|e| e.to_string())?;
         let linked = std::fs::symlink_metadata(&original)

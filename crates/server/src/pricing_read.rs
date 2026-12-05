@@ -66,7 +66,7 @@ fn validate_feed(document: &Value) -> Result<(), String> {
 }
 /// Parsed pricing snapshot shared by every usage/pricing read in the process.
 /// The live document is ~9 MB; re-parsing it per request dominated `/api/usage`
-/// CPU, so it is cached until `Store::data_revision` reports a pricing write.
+/// CPU, so it is cached until `Store::pricing_revision` reports a pricing write.
 struct Snapshot {
     live: Value,
     saved: Value,
@@ -77,7 +77,7 @@ struct Snapshot {
 static SNAPSHOT_CACHE: StdMutex<Option<(u64, u64, Arc<Snapshot>)>> = StdMutex::new(None);
 fn snapshot(store: &Store) -> rusqlite::Result<Arc<Snapshot>> {
     let epoch = store.epoch();
-    let revision = store.data_revision()?;
+    let revision = store.pricing_revision()?;
     if let Ok(guard) = SNAPSHOT_CACHE.lock()
         && let Some((cached_epoch, cached_revision, cached)) = guard.as_ref()
         && *cached_epoch == epoch
