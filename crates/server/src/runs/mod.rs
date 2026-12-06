@@ -2,6 +2,7 @@
 //! SSE replay/live stream, uploads, retention, and task domain APIs.
 
 mod continuation;
+pub(crate) mod disk_guard;
 pub(crate) mod evidence;
 mod execution_budget;
 mod followup;
@@ -6447,7 +6448,11 @@ async fn control_run_inner(
             );
         }
         "resume" => {
+            if let Err(error)=disk_guard::resume_allowed(&state,&run_id){
+                return (StatusCode::CONFLICT,Json(json!({"ok":false,"code":"run.resume.disk_pressure","detail":error}))).into_response();
+            }
             if run_doc["freeze_control"].is_object(){let mut thaw=body.clone();thaw["action"]=json!("thaw");match control_freeze::apply(&state,&run_id,&command_id,&thaw,&mut run_doc).await{Ok(effect)if effect["state"]=="effect_observed"=>{},Ok(effect)=>return(StatusCode::CONFLICT,Json(effect)).into_response(),Err(error)=>return(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"detail":error}))).into_response()}}
+            disk_guard::thaw(&state,&run_id);
             run_doc["control_mode"]=json!("active");
             handle.paused.store(false, Ordering::SeqCst);
             if action == "resume" {
@@ -6464,9 +6469,13 @@ async fn control_run_inner(
         }
         "stop" | "complete" => {
             let tids = state.runs.abort_all_workers(&run_id);
+            for tid in &tids {
+                crate::process_scope::kill_thread(tid);
+            }
             for tid in tids {
                 state.agents.close(&tid).await;
             }
+            disk_guard::kill_workspace(&state,&run_id);
             let teardown = container_exec::teardown_run_container_recorded(&state, &run_id).await;
             let teardown = if let Err(error) = teardown {
                 let execution = run_doc["execution_generation"].as_u64().unwrap_or(0);

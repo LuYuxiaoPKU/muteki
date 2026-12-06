@@ -6,15 +6,17 @@ import { SettingsNote, SettingsRow, SettingsSection } from "@/components/setting
 import type { WorkerSettings } from "@/lib/useRun";
 
 export const CTF_AUTO_CONCURRENCY = 3;
+export const DEFAULT_WORKSPACE_BUDGET_MB = 64 * 1024;
 
 export type SchedulingPatch = Partial<{
-  maxTotal: number; wallClock: number; costBudget: number; maxConcurrency: number;
+  maxTotal: number; wallClock: number; costBudget: number; maxConcurrency: number; workspaceBudget: number;
 }>;
 
 const toInt = (next: string, min: number) => Math.max(min, Math.floor(Number(next)) || min);
 
 export function SchedulingSection({
-  config, mode = "ctf", maxTotal, wallClock, costBudget, maxWorkers, maxConcurrency = CTF_AUTO_CONCURRENCY, onChange,
+  config, mode = "ctf", maxTotal, wallClock, costBudget, maxWorkers, maxConcurrency = CTF_AUTO_CONCURRENCY,
+  workspaceBudget = DEFAULT_WORKSPACE_BUDGET_MB, onChange,
 }: {
   config: WorkerSettings;
   mode?: "ctf" | "pentest";
@@ -23,6 +25,7 @@ export function SchedulingSection({
   costBudget: number;
   maxWorkers: number;
   maxConcurrency?: number;
+  workspaceBudget?: number;
   onChange: (patch: SchedulingPatch) => void;
 }) {
   const pentest = mode === "pentest";
@@ -81,6 +84,11 @@ export function SchedulingSection({
           title="成本预算"
           description="按已知金额；到限仅限制后续启动"
           control={<NumberField ariaLabel="成本预算" min={0} step={0.1} suffix="USD" value={costBudget} onChange={(next) => onChange({ costBudget: Math.max(0, Number(next) || 0) })} />}
+        />
+        <SettingsRow
+          title="工作区预算"
+          description="单个 Run 的 shared/work 超过该值时冻结 Worker；0 表示不限"
+          control={<NumberField ariaLabel="工作区预算" min={0} suffix="MiB" value={workspaceBudget} onChange={(next) => onChange({ workspaceBudget: toInt(next, 0) })} />}
         />
       </SettingsSection>
 

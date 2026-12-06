@@ -64,6 +64,7 @@ pub mod legacy_ui;
 pub mod lifecycle;
 pub mod mac_apps;
 pub mod maintenance;
+pub mod process_scope;
 pub mod memory_api;
 pub mod model_settings_api;
 mod model_evidence;

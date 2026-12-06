@@ -1121,6 +1121,7 @@ export interface WorkerSettings {
   planner_configured?: boolean;
   engines: string[];
   max_workers: number;
+  max_workspace_mb?: number;
   worker_backend: "local" | "container";
   worker_node_id?: string;
   worker_network: "bridge" | "host";

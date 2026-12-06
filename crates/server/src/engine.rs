@@ -393,6 +393,12 @@ impl HeadlessEngine {
             crate::maintenance::auto_compact_loop(compact_state, compact_rx).await;
         }));
 
+        let disk_rx = shutdown_rx.clone();
+        let disk_state = state.clone();
+        background_tasks.push(tokio::spawn(async move {
+            crate::runs::disk_guard::auto_guard_loop(disk_state, disk_rx).await;
+        }));
+
         Ok(Self {
             state_dir: canonical_state_dir,
             state,

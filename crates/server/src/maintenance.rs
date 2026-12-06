@@ -11,6 +11,7 @@
 //! server's cached append descriptor on the old inode.
 use crate::AppState;
 use crate::store::Store;
+use walkdir::WalkDir;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -139,6 +140,99 @@ pub async fn auto_compact_loop(state: Arc<AppState>, mut shutdown: watch::Receiv
             _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => break,
         }
     }
+}
+
+fn dir_bytes(path: &std::path::Path) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                meta.blocks().saturating_mul(512)
+            }
+            #[cfg(not(unix))]
+            {
+                meta.len()
+            }
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
+/// `muteki-server workspace-usage [--state-dir DIR] [--run ID]`
+/// Read-only: report the disk each Run's workspace and logs occupy.
+pub fn workspace_usage_entry() -> anyhow::Result<()> {
+    let mut state_dir: Option<PathBuf> = None;
+    let mut only: Option<String> = None;
+    let mut args = std::env::args().skip(2);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--state-dir" => state_dir = args.next().map(PathBuf::from),
+            "--run" => only = args.next(),
+            "--help" | "-h" => {
+                println!("usage: muteki-server workspace-usage [--state-dir DIR] [--run ID]");
+                return Ok(());
+            }
+            other => anyhow::bail!("unknown argument `{other}`"),
+        }
+    }
+    let state_dir = state_dir
+        .or_else(|| {
+            std::env::var("MUTEKI_STATE_DIR")
+                .ok()
+                .map(|raw| raw.trim().to_owned())
+                .filter(|raw| !raw.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from(".state"));
+    let store = Store::open(state_dir.join("muteki.sqlite"))?;
+    let state_root = store
+        .get("system", "state_dir")
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_str().map(PathBuf::from))
+        .unwrap_or_else(|| state_dir.clone());
+    let mut rows = Vec::new();
+    let mut total = 0u64;
+    for run in store.list("runs")? {
+        let Some(run_id) = run["run_id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if only.as_deref().is_some_and(|wanted| wanted != run_id) {
+            continue;
+        }
+        let dir = state_root
+            .join("sessions")
+            .join(crate::runs::encode_run_id(run_id));
+        let shared = dir_bytes(&dir.join("shared"));
+        let work = dir_bytes(&dir.join("work"));
+        let events = std::fs::metadata(dir.join("events.jsonl"))
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let used = shared + work + events;
+        total = total.saturating_add(used);
+        rows.push(json!({
+            "run_id": run_id,
+            "status": run["status"],
+            "shared_bytes": shared,
+            "work_bytes": work,
+            "events_bytes": events,
+            "total_bytes": used,
+        }));
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row["total_bytes"].as_u64().unwrap_or(0)));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({"total_bytes": total, "runs": rows}))?
+    );
+    Ok(())
 }
 
 fn usage() -> &'static str {

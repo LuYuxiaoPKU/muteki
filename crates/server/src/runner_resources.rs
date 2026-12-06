@@ -220,6 +220,12 @@ impl Reservation {
             let rows:Vec<_> = self.store.list(DISPATCHES).map_err(|e| e.to_string())?.into_iter().filter(|row|row["node_id"].as_str().unwrap_or("local")==node).collect();
             let current=&current;
             if current["status"] == "running" { return Ok(true); }
+            if crate::runs::disk_guard::pressure() {
+                return components::waiting(&self.store,current,json!({
+                    "reason":"disk_pressure",
+                    "disk":crate::runs::disk_guard::status(state),
+                }));
+            }
             if current["status"] != "queued" { return Err("Dispatch reservation is no longer queued".into()); }
             let run = current["run_id"].clone();
             if let Some((workers, runs)) = effective(&policy, recommendation) {
@@ -359,6 +365,7 @@ pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Reply {
         Some((workers,runs)) => json!({"max_workers":workers,"max_runs":runs}), None => Value::Null,
     };
     value["policy"] = serde_json::to_value(policy).map_err(failure)?;
+    value["disk"] = crate::runs::disk_guard::status(&state);
     value["dispatches"] = json!(state.store.list(DISPATCHES).map_err(failure)?
         .into_iter().filter(|row| row["status"] != "released").collect::<Vec<_>>());
     Ok(Json(value))
@@ -399,7 +406,11 @@ fn load_node(state:&AppState,node:&str)->Result<Policy,String>{
     }
 }
 pub async fn snapshot_node(state:&AppState,node:&str)->Value{
-    if node=="local"{return snapshot().await;}
+    if node=="local"{
+        let mut value=snapshot().await;
+        value["disk"]=crate::runs::disk_guard::status(state);
+        return value;
+    }
     queue_store(state).get("runner_node_resources",node).ok().flatten().unwrap_or_else(||json!({"node_id":node,"pending":true,
         "recommendation":recommend(1,2*1024*1024*1024,"remote_metrics_pending_no_admission")}))
 }

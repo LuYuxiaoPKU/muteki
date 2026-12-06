@@ -18,6 +18,8 @@ type Snapshot = {
   recommendation: { max_workers: number; max_runs: number; estimated_worker_bytes?: number };
   components?: { browser_runs: number; estimated_browser_bytes: number; reserved_browser_bytes: number; estimated: boolean };
   memory_pressure?: { available: boolean; host_available_bytes?: number; reserve_bytes?: number; cooldown_pending?: boolean };
+  disk?: { mode: "enforce" | "warn" | "off"; available_bytes: number; total_bytes: number;
+    min_free_bytes: number; workspace_budget_bytes: number; pressure: boolean; cgroup: boolean };
   usage?: { available: boolean; complete?: boolean; sampled_at?: string; error?: string;
     measured_container_memory_bytes?: number; measured_processes_and_threads?: number };
   physical_runtimes?: { container_id: string; attribution: string;
@@ -165,6 +167,17 @@ export function RunnerResources({ nodeId = "local", title = "节点并发", desc
         description={hardware}
         control={<Select<Mode> ariaLabel="节点并发策略" className="w-44" value={mode} disabled={!snapshot || busy} options={MODES} onChange={(next) => { setMode(next); setNotice(""); }} />}
       />
+      {snapshot?.disk ? (
+        <SettingsRow
+          title="磁盘余量"
+          description={snapshot.disk.mode === "off"
+            ? "磁盘守卫已关闭（MUTEKI_DISK_GUARD_MODE=off）。"
+            : `可用空间低于 ${gib(snapshot.disk.min_free_bytes)} 时冻结全部任务；单个任务工作区预算 ${gib(snapshot.disk.workspace_budget_bytes)}。${snapshot.disk.cgroup ? "" : " 当前环境没有可写的 cgroup，冻结退化为进程组信号与目录扫描。"}`}
+          control={<Badge tone={snapshot.disk.pressure || snapshot.disk.available_bytes < snapshot.disk.min_free_bytes ? "danger" : "neutral"}>
+            可用 {gib(snapshot.disk.available_bytes)} / {gib(snapshot.disk.total_bytes)}
+          </Badge>}
+        />
+      ) : null}
       {snapshot && mode === "manual" ? (
         <SettingsRow
           title="手动上限"
@@ -233,6 +246,7 @@ export function RunnerResources({ nodeId = "local", title = "节点并发", desc
                   <span className="min-w-0 flex-1 truncate font-cx-mono text-cx-xs text-cx-fg-2" title={`${row.run_id} / ${row.worker_id}`}>{row.run_id} / {row.worker_id}</span>
                   {row.waiting?.reason === "component_memory_estimate" ? <span className="text-cx-xs text-cx-fg-3">含浏览器需 {gib(row.waiting.required_bytes)}，预算 {gib(row.waiting.budget_bytes)}</span> : null}
                   {row.waiting?.reason === "fair_queue_turn" ? <span className="text-cx-xs text-cx-fg-3">等待同优先级轮转</span> : null}
+                  {row.waiting?.reason === "disk_pressure" ? <span className="text-cx-xs text-cx-danger">节点磁盘低于水位，暂停准入</span> : null}
                   {row.status === "queued" ? (
                     <Select<string>
                       ariaLabel={`${row.worker_id} 的队列优先级`}

@@ -151,6 +151,7 @@ pub fn server_executable() -> std::io::Result<PathBuf> {
 }
 
 pub fn configure(root:&Path)->anyhow::Result<()> {
+    let _=crate::process_scope::init(root);
     let runtime=root.canonicalize()?.join("runtime");private_dir(&runtime)?;let dir=runtime.join("processes");private_dir(&dir)?;
     let owner=identity(std::process::id())?.ok_or_else(||anyhow::anyhow!("Server process identity unavailable"))?;
     let exe=server_executable()?;
@@ -176,6 +177,9 @@ pub fn entry()->anyhow::Result<bool>{
             let deadline=Instant::now()+Duration::from_secs(5);
             while !path.is_file(){if watchdog.try_wait()?.is_some() || Instant::now()>deadline{anyhow::bail!("Process watchdog did not register its identity");}std::thread::sleep(Duration::from_millis(10));}
             if !alive(&owner)?{return Ok(true);}
+            // Join this session's cgroup before the engine exists, so every
+            // tool descendant inherits it even if it changes process group.
+            crate::process_scope::adopt_self();
             #[allow(clippy::disallowed_methods)]
             let status=Command::new(&command[0]).args(&command[1..]).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).status()?;
             std::process::exit(status.code().unwrap_or(1));

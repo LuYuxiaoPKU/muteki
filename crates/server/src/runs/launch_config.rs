@@ -171,6 +171,20 @@ pub(super) fn resolve(state:&AppState,run_id:&str,run:&Value,request:&Value,chal
     // the Run page can resize it live through the `set_worker_limit` control action.
     if mode=="ctf"{config["max_workers"]=json!(config["max_workers"].as_u64().unwrap_or(3).max(1));}
     if !config["max_workers"].as_u64().is_some_and(|n|n>0){return Err("max_workers must be a positive integer".into());}
+    // Workspace budget: 0 means unlimited; absent means the guard's node
+    // default. The disk guard reads the value from `effective_configuration`.
+    if let Some(value) = request.get("max_workspace_mb") {
+        if value.is_null() {
+            config.as_object_mut().map(|obj| obj.remove("max_workspace_mb"));
+        } else {
+            config["max_workspace_mb"] = value.clone();
+        }
+    }
+    match config.get("max_workspace_mb") {
+        None => {}
+        Some(value) if value.as_u64().is_some() => {}
+        Some(_) => return Err("max_workspace_mb must be a nonnegative integer".into()),
+    };
     container_exec::resolve_worker_resource_limits(Some(&config))?;
     if request.get("execution_budget").is_none(){config.as_object_mut().unwrap().remove("execution_budget");}
     let mut budget_run=run.clone();

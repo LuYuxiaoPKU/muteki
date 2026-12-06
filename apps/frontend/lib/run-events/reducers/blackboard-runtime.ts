@@ -103,6 +103,20 @@ export function reduceBlackboardRuntime({ ev, s, p, bb, actor, tlabel }: Blackbo
             content: "▶ Resuming with your input.", ts: ev.ts });
           break;
         }
+        case "disk_low":
+        case "workspace_budget_exceeded": {
+          const used = Number(p.used_bytes ?? 0);
+          const budget = Number(p.budget_bytes ?? 0);
+          const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+          const detail = p.kind === "disk_low"
+            ? "Node disk is below the free-space floor"
+            : `Workspace ${gib(used)} exceeds the ${gib(budget)} budget`;
+          s.awaitingOperator = `${detail}; workers frozen by the disk guard`;
+          tlabel(`disk guard: ${detail}`);
+          pushChat(s, { role: "system", kind: "status",
+            content: `Paused — ${detail}. Remove the runaway files, then resume.`, ts: ev.ts });
+          break;
+        }
         case "worker_spawned": {
           const w = p.worker ?? actor;
           const phase = (p.phase ?? "").toString() || undefined;

@@ -166,6 +166,11 @@ async fn initialize(state:&Arc<AppState>)->Result<(),String>{
     let root=state.store.get("system","state_dir").map_err(|error|error.to_string())?
         .and_then(|v|v.as_str().map(std::path::PathBuf::from)).ok_or("State directory is missing")?;
     step!("native_processes",crate::runtime_guardian::reap(&root).map(|_|()).and_then(|_|crate::runtime_guardian::configure(&root)).map_err(|error|error.to_string()));
+    step!("worker_cgroups",Ok::<(),String>({crate::process_scope::reset();}));
+    step!("workspace_orphans",Ok::<(),String>({
+        let report=crate::runs::disk_guard::reap_orphans(&root);
+        if report["killed"].as_u64().unwrap_or(0)>0{tracing::warn!(%report,"Killed workspace writers left behind by a previous server");}
+    }));
     step!("browser_headless_cleanup",crate::browser_headless::cleanup_orphaned_profiles(&root));
     step!("credential_materials",crate::account_material::recover(&state.store,&root).map(|_|()).map_err(|error|error.to_string()));
     step!("runner_resources",crate::runner_resources::reconcile_restart(state));

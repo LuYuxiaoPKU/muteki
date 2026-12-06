@@ -384,6 +384,14 @@ impl Pool {
         &self,
         mut request: StartRequest,
     ) -> Result<(Arc<Session>, Receiver<AgentEvent>), RuntimeError> {
+        // One cgroup per conversation thread: the guardian joins it before the
+        // engine starts, so the disk guard can freeze the whole process tree.
+        if let Some(dir) = crate::process_scope::ensure(&request.thread_id) {
+            request.env.push((
+                crate::process_scope::ENV.to_owned(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
         if !request.cwd.is_dir() {
             return Err(RuntimeError::new(
                 "runtime.workspace_missing",

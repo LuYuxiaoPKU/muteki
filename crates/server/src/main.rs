@@ -144,6 +144,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
     if std::env::args().nth(1).as_deref() == Some("runner") { return muteki_server::runner::entry().await; }
     if std::env::args().nth(1).as_deref() == Some("compact-events") { return muteki_server::maintenance::compact_entry(); }
+    if std::env::args().nth(1).as_deref() == Some("workspace-usage") { return muteki_server::maintenance::workspace_usage_entry(); }
     if let Some(code)=muteki_server::system_api::management_cli_entry().await{std::process::exit(code);}
     let first_arg = std::env::args().nth(1);
     let web_mode = first_arg.as_deref() == Some("web");
@@ -191,6 +192,10 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+
+    // One delegated cgroup for agent processes; best-effort, agents fall back
+    // to process-group containment when the host does not delegate one.
+    muteki_server::process_scope::init(&state_dir);
 
     // Held for the whole process: the offline `compact-events` command refuses to
     // rewrite event logs while the server could still be appending to them.

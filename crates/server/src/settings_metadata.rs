@@ -22,6 +22,7 @@ const FIELDS: &[&str] = &[
     "wall_clock_budget",
     "max_total_workers",
     "cost_budget_usd",
+    "max_workspace_mb",
     "stage_policy",
     "llm_profiles",
     "worker_profiles",

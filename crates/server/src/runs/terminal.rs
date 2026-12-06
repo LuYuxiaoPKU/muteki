@@ -67,6 +67,9 @@ pub(super) fn finish_projected(state:&AppState,run:&str,generation:u64,solver:Op
         state.store.put("run_terminal_receipts",&key,&receipt).map_err(|e|e.to_string())?;Ok(receipt)
     }).map_err(|e|e.to_string())??;
     if let Err(error)=publish(state,receipt){tracing::warn!(run_id=run,%error,"Committed terminal receipt still awaits publication");}
+    // A terminal Run must not leave a writer (including one that escaped its
+    // process group) working in its directory forever.
+    super::disk_guard::kill_workspace(state,run);
     Ok(())
 }
 
