@@ -305,6 +305,8 @@ async fn run_actor(
         deferred_lines:VecDeque::new(),
         requested_model: opts.model.clone().or_else(|| profile_value("MUTEKI_PI_MODEL")),
         model_provider: profile_value("MUTEKI_PI_PROVIDER"),
+        thinking_level: pending_thinking_change(None, selected_thinking(&opts.option_selections))
+            .map(str::to_owned),
         stderr_tail,
     };
     let startup = actor.initialize().await;
@@ -352,6 +354,10 @@ struct PiActor {
     deferred_lines:VecDeque<String>,
     requested_model: Option<String>,
     model_provider: Option<String>,
+    /// The thinking level Pi is currently using. Muteki passes a turn's effort
+    /// in `TurnOptions`; Pi exposes no per-prompt effort, so the level is
+    /// switched before the prompt when it differs.
+    thinking_level: Option<String>,
     stderr_tail: crate::process::StderrTail,
 }
 
@@ -417,8 +423,20 @@ impl PiActor {
                 delivery_id,
                 text,
                 attachments,
-                ..
+                options,
             } => {
+                if let Some(level) = pending_thinking_change(
+                    self.thinking_level.as_deref(),
+                    options.as_ref().and_then(|options| options.effort.as_deref()),
+                ) {
+                    let request_id = self.request_id();
+                    send_json(
+                        &mut self.stdin,
+                        &json!({"id":request_id,"type":"set_thinking_level","level":level}),
+                    )
+                    .map_err(|err| err.to_string())?;
+                    self.thinking_level = Some(level.to_owned());
+                }
                 if self.can_fork {self.user_baseline=self.entries().await.unwrap_or_default();}
                 let id = self.request_id();
                 let mut request = json!({"id":id,"type":"prompt","message":text});
@@ -487,7 +505,7 @@ impl PiActor {
                 Ok(())
             }
             SessionCommand::SetOption { id, value } if id == "reasoningEffort" => {
-                let Some(level) = value.as_str() else {
+                let Some(level) = value.as_str().and_then(|level| pending_thinking_change(None, Some(level))) else {
                     return Ok(());
                 };
                 let request_id = self.request_id();
@@ -495,7 +513,9 @@ impl PiActor {
                     &mut self.stdin,
                     &json!({"id":request_id,"type":"set_thinking_level","level":level}),
                 )
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string())?;
+                self.thinking_level = Some(level.to_owned());
+                Ok(())
             }
             SessionCommand::RespondUserInput {
                 request_id,
@@ -1681,6 +1701,15 @@ fn selected_thinking(selections: &[OptionSelection]) -> Option<&str> {
         .and_then(|selection| selection.value.as_str())
 }
 
+/// The level a turn must switch Pi to, when the turn asks for one different
+/// from the level the session already uses.
+fn pending_thinking_change<'a>(current: Option<&str>, requested: Option<&'a str>) -> Option<&'a str> {
+    let requested = requested
+        .map(str::trim)
+        .filter(|level| matches!(*level, "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))?;
+    (current != Some(requested)).then_some(requested)
+}
+
 fn resume_session(resume: &Option<ResumeCursor>) -> Option<&str> {
     resume.as_ref()?.str_field(&["session_file", "session_id"])
 }
@@ -1775,6 +1804,17 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1200));
         assert!(!marker.exists(), "a Pi tool descendant survived the Step cancellation");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn turn_effort_switches_thinking_level_only_when_it_changes() {
+        assert_eq!(pending_thinking_change(None, Some("max")), Some("max"));
+        assert_eq!(pending_thinking_change(Some("medium"), Some("max")), Some("max"));
+        assert_eq!(pending_thinking_change(Some("max"), Some("max")), None);
+        assert_eq!(pending_thinking_change(Some("max"), Some("  ")), None);
+        assert_eq!(pending_thinking_change(Some("max"), None), None);
+        assert_eq!(pending_thinking_change(Some("max"), Some("default")), None);
+        assert_eq!(pending_thinking_change(Some("max"), Some("adaptive")), None);
     }
 
     #[test]
