@@ -543,6 +543,7 @@ fn project_skill_roots(engine: &str) -> &'static [&'static str] {
         "grok" => &[".grok/skills", ".agents/skills"],
         "opencode" => &[".opencode/skills", ".agents/skills"],
         "agy" => &[".gemini/config/skills", ".agent/skills", ".agents/skills"],
+        "dsh" => &[".dsh/skills", ".agents/skills"],
         _ => &[".agents/skills"],
     }
 }

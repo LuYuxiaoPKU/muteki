@@ -81,6 +81,8 @@ export interface ProviderIdentity {
   cli_adapter_id: string;
   transport_label: string;
   default_enabled?: boolean;
+  /** Not offered by this build: no default listing, no UI entry. */
+  retired?: boolean;
 }
 
 export interface ProviderLoginSpec {
@@ -336,11 +338,11 @@ export function readyCatalog(current: ProviderDescriptorState): ProviderDescript
 type Catalog = ProviderDescriptorCatalog | null | undefined;
 
 export function providerEngines(catalog: Catalog): string[] {
-  return (catalog?.descriptors ?? []).map((item) => item.identity.engine);
+  return (catalog?.descriptors ?? []).filter((item) => !item.identity.retired).map((item) => item.identity.engine);
 }
 
 export function providerWorkerEngines(catalog: Catalog): string[] {
-  return (catalog?.descriptors ?? []).filter((item) => Boolean(item.worker?.transport)).map((item) => item.identity.engine);
+  return (catalog?.descriptors ?? []).filter((item) => Boolean(item.worker?.transport) && !item.identity.retired).map((item) => item.identity.engine);
 }
 
 export function isKnownEngine(catalog: Catalog, engine: string | undefined): boolean {

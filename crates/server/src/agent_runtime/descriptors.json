@@ -10,7 +10,8 @@
    "default_adapter_id": "codex.app_server",
    "cli_adapter_id": "cli.codex",
    "transport_label": "App Server",
-   "default_enabled": true
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -305,7 +306,8 @@
    "default_adapter_id": "claude.sdk",
    "cli_adapter_id": "cli.claude",
    "transport_label": "Agent SDK",
-   "default_enabled": true
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -591,7 +593,9 @@
    "support_status": "supported",
    "default_adapter_id": "cursor.sdk",
    "cli_adapter_id": "cli.cursor",
-   "transport_label": "SDK"
+   "transport_label": "SDK",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -944,7 +948,9 @@
    "support_status": "supported",
    "default_adapter_id": "grok.acp",
    "cli_adapter_id": "cli.grok",
-   "transport_label": "ACP"
+   "transport_label": "ACP",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -1215,7 +1221,9 @@
    "support_status": "supported",
    "default_adapter_id": "opencode.server",
    "cli_adapter_id": "cli.opencode",
-   "transport_label": "HTTP API"
+   "transport_label": "HTTP API",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -1502,7 +1510,9 @@
    "support_status": "supported",
    "default_adapter_id": "pi.rpc",
    "cli_adapter_id": "cli.pi",
-   "transport_label": "RPC"
+   "transport_label": "RPC",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -1788,7 +1798,9 @@
    "support_status": "supported",
    "default_adapter_id": "kimi.acp",
    "cli_adapter_id": "cli.kimi",
-   "transport_label": "ACP / Wire"
+   "transport_label": "ACP / Wire",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -2123,7 +2135,9 @@
    "support_status": "supported",
    "default_adapter_id": "omp.acp",
    "cli_adapter_id": "cli.omp",
-   "transport_label": "ACP"
+   "transport_label": "ACP",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -2462,7 +2476,9 @@
    "support_status": "supported",
    "default_adapter_id": "devin.acp",
    "cli_adapter_id": "cli.devin",
-   "transport_label": "ACP"
+   "transport_label": "ACP",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -2720,7 +2736,9 @@
    "support_status": "supported",
    "default_adapter_id": "droid.rpc",
    "cli_adapter_id": "cli.droid",
-   "transport_label": "RPC"
+   "transport_label": "RPC",
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -3047,7 +3065,8 @@
    "default_adapter_id": "agy.acp",
    "cli_adapter_id": "",
    "transport_label": "ACP",
-   "default_enabled": true
+   "default_enabled": false,
+   "retired": true
   },
   "adapters": [
    {
@@ -3218,6 +3237,252 @@
    "terminal_only": [
     "exit",
     "quit"
+   ]
+  },
+  "session_import": "none"
+ },
+ {
+  "schema_version": 1,
+  "descriptor_version": 1,
+  "identity": {
+   "schema_version": 1,
+   "engine": "dsh",
+   "display_name": "DeepSeek Harness",
+   "support_status": "supported",
+   "default_adapter_id": "dsh.acp",
+   "cli_adapter_id": "cli.dsh",
+   "transport_label": "ACP",
+   "default_enabled": true
+  },
+  "adapters": [
+   {
+    "schema_version": 1,
+    "adapter_id": "dsh.acp",
+    "role": "default",
+    "transport_kind": "acp",
+    "legacy_aliases": [],
+    "capabilities": {
+     "schema_version": 1,
+     "streaming": true,
+     "resume": true,
+     "resume_continues_turn": true,
+     "steer": false,
+     "interrupt": true,
+     "approval": true,
+     "user_input": false,
+     "fork": false,
+     "structured_output": false,
+     "subagents": false,
+     "skills": true,
+     "mcp": true,
+     "native_tool_binding": false,
+     "acp_mcp_config": true,
+     "agent_plugin": false,
+     "runtime_plugin_binding": false,
+     "structured_http_rpc": false,
+     "tool_events": true,
+     "usage_events": true,
+     "session_persistence": true,
+     "plan": false,
+     "plan_mode": false,
+     "plan_mode_per_turn": false,
+     "model_options_per_turn": false,
+     "image_input": false,
+     "supported_models": [],
+     "supported_efforts": [],
+     "access_modes": [
+      "supervised",
+      "auto-accept-edits",
+      "auto",
+      "full-access"
+     ],
+     "permission_modes": [],
+     "sandbox_modes": [],
+     "compaction": true,
+     "context_usage": true,
+     "transport_kind": "acp",
+     "protocol_version": "1",
+     "runtime_version": "",
+     "capability_source": "static"
+    },
+    "native_rewind": false,
+    "capability_gateway": true,
+    "access_mode_notes": {},
+    "binary_resolution": "engine_bin",
+    "scoped_model_catalog_probe": false,
+    "accepts_adapter_endpoint": false,
+    "accepts_launch_args": true,
+    "transport_settings": [],
+    "notes": "Sandbox tier is chosen by DSH_PERMISSION_MODE; the role prompt and muteki metadata travel through the @muteki/dsh-bridge plugin loaded from the kernel home patch."
+   },
+   {
+    "schema_version": 1,
+    "adapter_id": "cli.dsh",
+    "role": "cli",
+    "transport_kind": "cli",
+    "legacy_aliases": [],
+    "capabilities": {
+     "schema_version": 1,
+     "streaming": true,
+     "resume": true,
+     "resume_continues_turn": true,
+     "steer": false,
+     "interrupt": true,
+     "approval": false,
+     "user_input": false,
+     "fork": false,
+     "structured_output": false,
+     "subagents": false,
+     "skills": true,
+     "mcp": false,
+     "native_tool_binding": false,
+     "acp_mcp_config": false,
+     "agent_plugin": false,
+     "runtime_plugin_binding": false,
+     "structured_http_rpc": false,
+     "tool_events": true,
+     "usage_events": true,
+     "session_persistence": true,
+     "plan": false,
+     "plan_mode": false,
+     "plan_mode_per_turn": true,
+     "model_options_per_turn": false,
+     "image_input": false,
+     "supported_models": [],
+     "supported_efforts": [],
+     "access_modes": [],
+     "permission_modes": [],
+     "sandbox_modes": [],
+     "compaction": false,
+     "context_usage": false,
+     "transport_kind": "cli",
+     "protocol_version": "",
+     "runtime_version": "",
+     "capability_source": "static"
+    },
+    "native_rewind": false,
+    "capability_gateway": true,
+    "access_mode_notes": {},
+    "binary_resolution": "engine_bin",
+    "scoped_model_catalog_probe": false,
+    "accepts_adapter_endpoint": false,
+    "accepts_launch_args": false,
+    "transport_settings": [],
+    "notes": "Worker compatibility transport; resolves to the ACP adapter."
+   }
+  ],
+  "login": {
+   "schema_version": 1,
+   "guidance_command": "dsh --help",
+   "guidance_note": "凭据由内核自己的凭证仓库管理（$DSH_HOME/.credentials.yaml）或由启动环境注入 DEEPSEEK_API_KEY。",
+   "login_argv": [],
+   "status_probe": "dsh_credentials",
+   "status_argv": [],
+   "host_login_import": "none",
+   "system_login_only": false
+  },
+  "credentials": {
+   "schema_version": 1,
+   "env_resolver": "dsh_home",
+   "env_keys": [
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_API_KEY_FILE",
+    "DSH_HOME",
+    "DSH_PERMISSION_MODE"
+   ],
+   "secret_file": "",
+   "agent_state_dir": false
+  },
+  "models": {
+   "schema_version": 1,
+   "method": "acp",
+   "argv": [],
+   "fallback_argv": [],
+   "fallback_source": "",
+   "parser": null,
+   "metadata_probe": "",
+   "provider_scoped": false,
+   "endpoint_protocol": "",
+   "endpoint_test_isolated_config": false,
+   "system_credential_live_catalog": true
+  },
+  "environment": {
+   "schema_version": 1,
+   "home_env_var": "DSH_HOME",
+   "home_relative": ".dsh",
+   "home_env_is_parent": false,
+   "managed_home": true,
+   "mcp_files": [],
+   "extra_mcp_home_files": [],
+   "extra_configuration_names": [],
+   "native_extension_assets": false,
+   "extra_imports": [],
+   "private_env": {},
+   "memory_credential_store_when": [],
+   "memory_credential_store_env": "",
+   "user_skill_roots": [
+    ".dsh/skills",
+    ".agents/skills"
+   ],
+   "plugin_manifest": "",
+   "worker_component_home_env": "",
+   "worker_component_home_subdir": ""
+  },
+  "components": {
+   "schema_version": 1,
+   "native_agents": "none",
+   "native_hooks": "none",
+   "native_plugin_packages": "none",
+   "native_skill_semantics": false,
+   "extension_abi": false,
+   "extension_dir": "",
+   "extension_export": ""
+  },
+  "attachments": {
+   "schema_version": 1,
+   "native_image_wire": "none"
+  },
+  "cli": {
+   "schema_version": 1,
+   "reasoning_efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "effort_style": "reasoning_effort_flag",
+   "options_before_prompt_flag": true,
+   "runtime_argv": [],
+   "model_env_var": "",
+   "model_via_credentials": false,
+   "endpoint_driver_sets_model": false,
+   "provider_env_prefix": "",
+   "turn_settled_event": ""
+  },
+  "worker": {
+   "schema_version": 1,
+   "transport": "dsh",
+   "endpoint_wire_api": "",
+   "protocol_label": "DeepSeek Harness ACP",
+   "official_credential_mode": ""
+  },
+  "commands": {
+   "schema_version": 1,
+   "client_aliases": {
+    "undo": "rewind",
+    "rewind": "rewind",
+    "help": "help",
+    "model": "model",
+    "rename": "rename",
+    "resume": "sessions",
+    "export": "export",
+    "status": "status",
+    "permissions": "permissions",
+    "mcp": "mcp"
+   },
+   "terminal_only": [
+    "quit",
+    "exit"
    ]
   },
   "session_import": "none"

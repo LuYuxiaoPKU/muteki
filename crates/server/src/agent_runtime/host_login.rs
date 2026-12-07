@@ -307,6 +307,17 @@ async fn uncached(engine: &str) -> &'static str {
                 exists(home(), ".factory/auth.v2.loginkeychain")
             }
         }
+        "dsh" => {
+            // The kernel authenticates from its launch environment or its own
+            // credential store at $DSH_HOME/.credentials.yaml; the `_FILE`
+            // indirection is descriptors' job, so presence here means "it can
+            // find a key", which is all this probe answers.
+            if var("DEEPSEEK_API_KEY").is_some() || var("DEEPSEEK_API_KEY_FILE").is_some() {
+                PRESENT
+            } else {
+                exists(root("DSH_HOME", ".dsh"), ".credentials.yaml")
+            }
+        }
         _ => UNKNOWN,
     }
 }
@@ -349,6 +360,7 @@ pub fn login_root(engine: &str) -> Option<PathBuf> {
         "pi" => root("PI_CODING_AGENT_DIR", ".pi/agent"),
         "kimi" => root("KIMI_CODE_HOME", ".kimi-code"),
         "omp" => root("PI_CODING_AGENT_DIR", ".omp/agent"),
+        "dsh" => root("DSH_HOME", ".dsh"),
         _ => None,
     }
 }

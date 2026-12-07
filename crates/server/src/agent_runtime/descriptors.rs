@@ -180,6 +180,11 @@ pub struct ProviderIdentity {
     /// Listed and enabled for chat without the user adding it first.
     #[serde(default)]
     pub default_enabled: bool,
+    /// Not offered by this build: no default listing, no first-run adoption and
+    /// no UI entry. The descriptor stays so upstream syncs keep their shape and
+    /// so a deployment that already saved an instance can still manage it.
+    #[serde(default)]
+    pub retired: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -251,6 +256,7 @@ fn native(adapter_id: &str) -> Option<NativeTransport> {
         "omp.acp" => Acp { agent_id: "omp", args: &["acp"] },
         "omp.rpc_v2" => Custom(CustomTransport::OmpRpcV2),
         "agy.acp" => Acp { agent_id: "agy", args: &["acp", "--process-per-session"] },
+        "dsh.acp" => Acp { agent_id: "dsh", args: &["--profile", "acp"] },
         "devin.acp" => Acp { agent_id: "devin", args: &["acp"] },
         "droid.rpc" => Custom(CustomTransport::DroidRpc),
         "droid.acp" => Acp { agent_id: "droid", args: &["exec", "--output-format", "acp"] },
@@ -272,6 +278,9 @@ fn binary(engine: &str) -> BinarySpec {
             "agy" => ("agy", "MUTEKI_AGY_BIN", &["~/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
             "devin" => ("devin", "MUTEKI_DEVIN_BIN", &["~/.local/bin/devin", "/opt/homebrew/bin/devin", "/usr/local/bin/devin"]),
             "droid" => ("droid", "MUTEKI_DROID_BIN", &["~/.local/bin/droid", "/usr/local/bin/droid", "/opt/homebrew/bin/droid"]),
+            // The launcher, not the npm bin: it pins the Node runtime, the kernel
+            // home and the heap cap (see ops/kernel/bin/dsh in the kernel repo).
+            "dsh" => ("dsh", "MUTEKI_DSH_BIN", &["/opt/muteki/kernel/bin/dsh", "~/.local/bin/dsh", "/usr/local/bin/dsh"]),
             other => panic!("engine {other} has no binary resolution"),
         };
     BinarySpec { basename, env_override, known_good }
@@ -401,7 +410,7 @@ mod tests {
 
     #[test]
     fn conversation_engines_declare_a_transport() {
-        for engine in ["codex", "claude", "cursor", "grok", "opencode", "pi", "kimi", "omp", "devin", "droid"] {
+        for engine in ["codex", "claude", "cursor", "grok", "opencode", "pi", "kimi", "omp", "devin", "droid", "agy", "dsh"] {
             let descriptor = find(engine).expect("declared engine");
             assert!(
                 descriptor.default_adapter().native.is_some(),
@@ -425,6 +434,25 @@ mod tests {
     }
 
     #[test]
+    fn the_dsh_engine_launches_the_kernel_launcher_over_acp() {
+        let (engine, adapter) = for_adapter("dsh").expect("dsh resolves");
+        assert_eq!(engine.engine(), "dsh");
+        assert_eq!(adapter.adapter_id, "dsh.acp");
+        match adapter.native {
+            Some(NativeTransport::Acp { agent_id, args }) => {
+                assert_eq!(agent_id, "dsh");
+                assert_eq!(args, ["--profile", "acp"]);
+            }
+            other => panic!("dsh.acp must speak ACP, got {other:?}"),
+        }
+        // The launcher, not an npm bin: it pins the runtime, home and heap cap.
+        assert_eq!(engine.binary.env_override, "MUTEKI_DSH_BIN");
+        // Worker profiles are rejected without a cli adapter id.
+        assert_eq!(engine.identity.cli_adapter_id, "cli.dsh");
+        assert!(for_adapter("cli.dsh").is_some());
+    }
+
+    #[test]
     fn every_runnable_adapter_is_declared() {
         let declared: Vec<_> = all()
             .iter()
@@ -432,6 +460,29 @@ mod tests {
             .filter(|adapter| adapter.native.is_some())
             .map(|adapter| adapter.adapter_id.as_str())
             .collect();
-        assert_eq!(declared.len(), 14, "{declared:?}");
+        // Spelled out rather than counted: a new engine adds one row here, and the
+        // mismatch names both sides.
+        assert_eq!(
+            declared,
+            [
+                "codex.app_server",
+                "claude.sdk",
+                "cursor.sdk",
+                "cursor.acp",
+                "grok.acp",
+                "opencode.server",
+                "pi.rpc",
+                "kimi.acp",
+                "kimi.local_server",
+                "omp.acp",
+                "omp.rpc_v2",
+                "devin.acp",
+                "droid.rpc",
+                "droid.acp",
+                "agy.acp",
+                "dsh.acp",
+            ],
+            "{declared:?}"
+        );
     }
 }

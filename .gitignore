@@ -13,6 +13,9 @@ dist/
 *.tsbuildinfo
 .DS_Store
 vendor/**/.git/
+# DeepSeek Harness kernel source (21k files / 196 MB): fetched by
+# ops/kernel-fetch.sh at the tag in kernel/PIN.json, deliberately not tracked.
+vendor/deepseek-harness/
 __pycache__/
 *.py[cod]
 .pytest_cache/

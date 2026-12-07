@@ -126,6 +126,53 @@ async fn request_title(state:&Arc<AppState>,thread_id:&str,turn_id:&str,runtime:
     Ok(title.chars().take(60).collect())
 }
 
+/// Titles are capped at the same width whether they come from a model or not.
+const TITLE_LIMIT:usize=60;
+
+/// A title taken from the opening request itself.
+///
+/// A native runtime answers a title prompt by starting a whole second kernel
+/// session, which is another Node process per conversation (PLAN §13.6: it
+/// doubled peak RSS in the 8-session bench). The first message is descriptive
+/// enough for a sidebar label, so it is used directly; asking a model stays
+/// available through the regenerate endpoint.
+fn local_title(request:&Value)->Option<String> {
+    let text=request["request"].as_str().unwrap_or("");
+    let mut prose=String::new();
+    let mut fenced=false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```"){fenced=!fenced;continue;}
+        if fenced{continue;}
+        let line=line.trim().trim_start_matches(|c:char| matches!(c,'#'|'>'|'-'|'*'|'+')||c.is_whitespace());
+        if line.is_empty(){continue;}
+        if !prose.is_empty(){prose.push(' ');}
+        prose.push_str(line);
+        if prose.chars().count()>=TITLE_LIMIT{break;}
+    }
+    let collapsed=prose.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed=collapsed.trim_end_matches(|c:char| matches!(c,'。'|'！'|'？'|'，'|'、'|'：'|'；'|'.'|'!'|'?'|','|':'|';'|'…')).trim();
+    if !trimmed.is_empty(){
+        let cut:String=trimmed.chars().take(TITLE_LIMIT).collect();
+        return Some(cut.trim_end().to_owned());
+    }
+    let name=request["attachments"].as_array().and_then(|files|files.first())
+        .and_then(|file|file["name"].as_str()).map(str::trim).filter(|name|!name.is_empty());
+    name.map(|name|name.chars().take(TITLE_LIMIT).collect())
+}
+
+/// Writes a title if the thread is still the one this job was reserved for.
+async fn apply(state:&Arc<AppState>,thread_id:&str,turn_id:&str,revision:u64,title:&str)->bool {
+    let _guard=state.chat.active.lock().await;
+    let Ok(mut doc)=chat::load(state,thread_id) else{return false};
+    if !eligible(&doc,turn_id,revision){return false;}
+    doc["thread"]["title"]=json!(title);doc["thread"]["title_source"]=json!("generated");
+    doc["thread"]["metadata_revision"]=json!(revision+1);
+    chat::emit(state,thread_id,&mut doc,"core.thread.metadata.updated",json!({"thread_id":thread_id,"turn_id":turn_id,
+        "title":title,"title_source":"generated","metadata_revision":revision+1}));
+    if chat::save(state,thread_id,&mut doc).is_err(){tracing::warn!("Could not save generated conversation title");}
+    true
+}
+
 async fn update(state:Arc<AppState>,thread_id:String,turn_id:String,revision:u64) {
     let (runtime,request)={
         let _guard=state.chat.active.lock().await;
@@ -136,11 +183,15 @@ async fn update(state:Arc<AppState>,thread_id:String,turn_id:String,revision:u64
             .filter_map(|id|crate::files::attachment_metadata(&doc,id)).map(|meta|json!({"name":meta["name"],"media_type":meta["media_type"],"size":meta["size"]})).collect();
         (turn["runtime_snapshot"].clone(),json!({"request":turn["text"],"attachments":attachments,"selected_context":turn["capability_refs"]}))
     };
-    let runtime=match configured_runtime(&state) {
-        Ok(Some(configured))=>configured,
-        Ok(None)=>runtime,
+    let configured=match configured_runtime(&state) {
+        Ok(configured)=>configured,
         Err(failure)=>{tracing::warn!(thread_id,turn_id,code=failure.code,error=%failure.message,"Conversation title model is not usable");return;}
     };
+    if configured.is_none()&&native_chat::is_native(&runtime) {
+        if let Some(title)=local_title(&request){apply(&state,&thread_id,&turn_id,revision,&title).await;}
+        return;
+    }
+    let runtime=configured.unwrap_or(runtime);
     for delay in [0,2,4] {
         if delay>0{tokio::time::sleep(std::time::Duration::from_secs(delay)).await;}
         {let _guard=state.chat.active.lock().await;let Ok(doc)=chat::load(&state,&thread_id) else{return};if !eligible(&doc,&turn_id,revision){return;}}
@@ -149,13 +200,7 @@ async fn update(state:Arc<AppState>,thread_id:String,turn_id:String,revision:u64
             Err(failure) if failure.code==RUNTIME_UNSUPPORTED=>return,
             Err(failure)=>{tracing::warn!(thread_id,turn_id,code=failure.code,error=%failure.message,"Conversation title generation failed");continue;}
         };
-        let _guard=state.chat.active.lock().await;
-        let Ok(mut doc)=chat::load(&state,&thread_id) else{return};if !eligible(&doc,&turn_id,revision){return;}
-        doc["thread"]["title"]=json!(title);doc["thread"]["title_source"]=json!("generated");
-        doc["thread"]["metadata_revision"]=json!(revision+1);
-        chat::emit(&state,&thread_id,&mut doc,"core.thread.metadata.updated",json!({"thread_id":thread_id,"turn_id":turn_id,
-            "title":title,"title_source":"generated","metadata_revision":revision+1}));
-        if chat::save(&state,&thread_id,&mut doc).is_err(){tracing::warn!("Could not save generated conversation title");}
+        apply(&state,&thread_id,&turn_id,revision,&title).await;
         return;
     }
 }
@@ -198,4 +243,43 @@ async fn regenerate(State(state):State<Arc<AppState>>,Path(thread_id):Path<Strin
 
 pub fn router()->axum::Router<Arc<AppState>> {
     axum::Router::new().route("/api/threads/{id}/title/regenerate",axum::routing::post(regenerate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_message_becomes_the_title() {
+        assert_eq!(local_title(&json!({"request":"只回复两个字：收到"})).as_deref(), Some("只回复两个字：收到"));
+    }
+
+    #[test]
+    fn markdown_noise_is_dropped_and_lines_are_joined() {
+        let request=json!({"request":"## 帮我审查这个 PR\n\n```rust\nfn main() { panic!() }\n```\n重点是权限检查。"});
+        assert_eq!(local_title(&request).as_deref(), Some("帮我审查这个 PR 重点是权限检查"));
+    }
+
+    #[test]
+    fn a_long_message_is_cut_to_the_title_width() {
+        let title=local_title(&json!({"request":"很长的第一句话".repeat(40)})).unwrap();
+        assert_eq!(title.chars().count(), TITLE_LIMIT);
+    }
+
+    #[test]
+    fn trailing_punctuation_is_trimmed() {
+        assert_eq!(local_title(&json!({"request":"分析这份日志。"})).as_deref(), Some("分析这份日志"));
+    }
+
+    #[test]
+    fn an_attachment_names_a_request_without_text() {
+        let request=json!({"request":"","attachments":[{"name":"screenshot.png"}]});
+        assert_eq!(local_title(&request).as_deref(), Some("screenshot.png"));
+    }
+
+    #[test]
+    fn nothing_usable_leaves_the_fallback_title_alone() {
+        assert_eq!(local_title(&json!({"request":"   "})), None);
+        assert_eq!(local_title(&json!({})), None);
+    }
 }

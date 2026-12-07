@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use smol::channel::{Receiver, Sender};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -611,6 +611,35 @@ impl Pool {
                     mcp_servers.clear();
                     droid_mcp_bridge = Some(bridge);
                 }
+                if agent_id == "dsh" {
+                    // DSH takes its sandbox tier from the environment; the conversation's
+                    // access mode is the only input it gets, and these are the three
+                    // documented presets. With the container backend the container is the
+                    // boundary, so full-access legitimately means "no interception".
+                    let permission_mode = match access.mode.as_str() {
+                        "supervised" => "read-only",
+                        "auto-accept-edits" | "auto" => "workspace-write",
+                        "full-access" => "danger-full-access",
+                        other => {
+                            return Err(RuntimeError::unsupported(format!(
+                                "DSH has no permission preset for access mode {other}"
+                            )));
+                        }
+                    };
+                    launch_env.push(("DSH_PERMISSION_MODE".into(), permission_mode.into()));
+                    // The launch contract read by the @muteki/dsh-bridge plugin inside
+                    // the kernel. Instructions travel here rather than through ACP prompt
+                    // blocks, which the protocol reserves for user content.
+                    launch_env.push(("MUTEKI_ENGINE".into(), "dsh".into()));
+                    launch_env.push(("MUTEKI_ACCESS_MODE".into(), access.mode.clone()));
+                    launch_env.push(("MUTEKI_THREAD_ID".into(), request.thread_id.clone()));
+                    launch_env.push(("MUTEKI_INSTANCE_ID".into(), request.instance_id.clone()));
+                    if let Some(instructions) =
+                        request.instructions.as_deref().filter(|text| !text.trim().is_empty())
+                    {
+                        launch_env.push(("MUTEKI_ROLE_PROMPT".into(), instructions.to_owned()));
+                    }
+                }
                 let acp = Some(AcpAgent {
                     id: agent_id.to_owned(),
                     name: engine.identity.display_name.clone(),
@@ -869,6 +898,39 @@ pub fn instruction_channel(adapter_id: &str) -> &'static str {
         _ => "mcp_server_instructions",
     }
 }
+
+/// Engines whose kernel owns a skill registry (`@deepseek-ai/dsh-skill`).
+///
+/// These are handed the `SKILL.md` manifests themselves — the kernel lists them
+/// to the model and loads a body on demand — instead of a prose catalog in the
+/// system prompt. Project and user roots (`.dsh/skills`, `.agents/skills`,
+/// `$DSH_HOME/skills`) are scanned by the kernel on its own.
+pub fn skill_channel(adapter_id: &str) -> bool {
+    adapter_id == "dsh.acp"
+}
+
+/// Engines that report provider token counts beside the transport rather than in it.
+///
+/// ACP's `usage_update` carries context occupancy (`used`/`size`) and nothing
+/// else, so a per-turn input/output/cache breakdown cannot ride the protocol
+/// unless the engine sets `_meta` — which DSH does not. The muteki bridge plugin
+/// inside the kernel writes one JSON record per turn to the file named by
+/// `MUTEKI_USAGE_FILE` instead; [`native_chat`](crate::native_chat) folds it into
+/// the turn's completion event.
+pub fn usage_channel(adapter_id: &str) -> bool {
+    adapter_id == "dsh.acp"
+}
+
+/// The side-channel file for one thread. Thread ids are user-supplied on
+/// create, so only filesystem-safe characters survive into the name.
+pub fn usage_channel_file(state_dir: &Path, thread_id: &str) -> PathBuf {
+    let safe: String = thread_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    state_dir.join("usage").join(format!("{safe}.json"))
+}
+
 
 pub fn provider_of(native: NativeTransport) -> ProviderKind {
     match native {

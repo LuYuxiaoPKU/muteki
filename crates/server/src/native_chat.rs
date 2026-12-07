@@ -24,7 +24,7 @@ use crate::{
     },
     chat::{self, Dispatch, Failure},
 };
-use agent::{AgentEvent, ItemContent, RewindMode, SessionCommand, TurnOptions};
+use agent::{AgentEvent, ContextFreshness, ItemContent, RewindMode, SessionCommand, TokenUsage, TurnOptions};
 use axum::{Json, http::StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1064,6 +1064,20 @@ async fn ensure_session(
                     s.capability_gateway.set_instructions(tid, request.instructions.clone());
                 }
             }
+            if pool::usage_channel(&plan.adapter_id) {
+                // ACP carries context occupancy only, so the engine's bridge
+                // writes the per-turn token record to a file it learns here.
+                // Any record left by an earlier session on this thread is
+                // dropped first: it must never be charged to this session.
+                let path = pool::usage_channel_file(&state_dir(s), tid);
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::remove_file(&path);
+                request
+                    .env
+                    .push(("MUTEKI_USAGE_FILE".into(), path.to_string_lossy().into_owned()));
+            }
             s.agents.start(request).await
         }
     };
@@ -1195,7 +1209,7 @@ async fn session_extras(
         .unwrap_or_default();
     let servers: Vec<agent::McpRegistration> =
         crate::capability_gateway::registrations(s, owner, &engine, &plan.adapter_id).await;
-    let (env, mut extra_args) = pi_control_extension(s, owner, plan)?;
+    let (mut env, mut extra_args) = pi_control_extension(s, owner, plan)?;
     let has_gateway = !servers.is_empty() || !extra_args.is_empty();
     let adapter_gateway = crate::agent_runtime::descriptors::for_adapter(&plan.adapter_id)
         .is_some_and(|(_, adapter)| adapter.capability_gateway)
@@ -1228,6 +1242,9 @@ async fn session_extras(
     }
     let scope = cwd.to_string_lossy().into_owned();
     let state = s.clone();
+    // Engines whose kernel has its own skill registry get the manifests, not a
+    // prose catalog: the kernel lists them to the model and loads them on demand.
+    let kernel_skills = pool::skill_channel(&plan.adapter_id);
     let instructions = tokio::task::spawn_blocking(move || {
         let mut parts: Vec<String> = Vec::new();
         if browser_enabled {
@@ -1240,18 +1257,33 @@ async fn session_extras(
         if platform_enabled {
             builtin_skills.extend(crate::composer::platform_skill_catalog_entries(&state, &engine));
         }
+        let mut skill_files: Vec<String> = Vec::new();
+        if kernel_skills {
+            skill_files.extend(
+                builtin_skills.iter().filter_map(|row| row["path"].as_str()).map(str::to_owned),
+            );
+            if let Ok(registry) = crate::plugins::registry(&state) {
+                for skill in registry.skill_rows(&engine, true).unwrap_or_default() {
+                    skill_files.push(skill.path.to_string_lossy().into_owned());
+                }
+            }
+            skill_files.sort();
+            skill_files.dedup();
+        }
         if let Ok(registry) = crate::plugins::registry(&state) {
-            match registry.skill_catalog_instructions_with_builtins(&engine, &builtin_skills) {
-                Ok(Some(catalog)) => parts.push(catalog),
-                Ok(None) => {}
-                Err(error) => tracing::warn!(code = %error.code, "Could not list managed skills for this session"),
+            if !kernel_skills {
+                match registry.skill_catalog_instructions_with_builtins(&engine, &builtin_skills) {
+                    Ok(Some(catalog)) => parts.push(catalog),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(code = %error.code, "Could not list managed skills for this session"),
+                }
             }
             match registry.visualization_instructions(&scope, &engine, &scope) {
                 Ok(visuals) => parts.push(visuals),
                 Err(error) => tracing::warn!(%error, "Could not prepare the visual reply workspace"),
             }
         } else {
-            if !builtin_skills.is_empty() {
+            if !builtin_skills.is_empty() && !kernel_skills {
                 parts.push(format!(
                     "以下 Skills 目录来自 Muteki 当前会话内置能力。仅在任务需要时读取相应 SKILL.md，并按其所在目录解析相对资源路径。\n{}",
                     Value::Array(builtin_skills)
@@ -1259,13 +1291,17 @@ async fn session_extras(
             }
             tracing::warn!("Managed extensions unavailable for this session");
         }
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
+        ((!parts.is_empty()).then(|| parts.join("\n\n")), skill_files)
     })
     .await
     .unwrap_or_else(|error| {
         tracing::warn!(%error, "Session instructions task failed");
-        None
+        (None, Vec::new())
     });
+    let (instructions, skill_files) = instructions;
+    if !skill_files.is_empty() {
+        env.push(("MUTEKI_SKILL_FILES".into(), skill_files.join(":")));
+    }
     if pool::instruction_channel(&plan.adapter_id) == "mcp_server_instructions" {
         s.capability_gateway.set_instructions(owner, instructions.clone());
     }
@@ -2646,6 +2682,73 @@ fn transient_commit_error(error: &Failure) -> bool {
     msg.contains("database is locked") || msg.contains("database is busy") || msg.contains("SQLITE_BUSY")
 }
 
+/// The usage slot of a turn end, looked through the origin wrapper the engine
+/// puts around attributed events.
+fn turn_end_usage(event: &mut AgentEvent) -> Option<&mut Option<TokenUsage>> {
+    match event {
+        AgentEvent::Origin { event, .. } => turn_end_usage(event),
+        AgentEvent::TurnCompleted { usage, .. } => Some(usage),
+        _ => None,
+    }
+}
+
+/// Fold an engine's per-turn token side channel into this batch's turn end.
+///
+/// `usage_update` over ACP reports context occupancy only, so an engine whose
+/// bridge writes provider-priced counts to the file named at launch
+/// ([`pool::usage_channel`]) hands them over here. The record is consumed and
+/// removed: a stale file must never be charged to a later turn.
+fn merge_usage_channel(state_dir: &std::path::Path, tid: &str, batch: &mut [AgentEvent]) {
+    if !batch.iter_mut().any(|event| turn_end_usage(event).is_some()) {
+        return;
+    }
+    let path = pool::usage_channel_file(state_dir, tid);
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(thread_id = %tid, %error, "usage side channel is unreadable");
+            return;
+        }
+    };
+    let _ = std::fs::remove_file(&path);
+    let record: Value = match serde_json::from_slice(&raw) {
+        Ok(record) => record,
+        Err(error) => {
+            tracing::warn!(thread_id = %tid, %error, "usage side channel record is not JSON");
+            return;
+        }
+    };
+    let buckets = &record["usage"];
+    let field = |name: &str| buckets[name].as_u64();
+    let (Some(input), Some(output)) = (field("input_tokens"), field("output_tokens")) else {
+        tracing::warn!(thread_id = %tid, "usage side channel record has no token counts");
+        return;
+    };
+    let cached = field("cache_read_tokens").unwrap_or(0);
+    let written = field("cache_write_tokens").unwrap_or(0);
+    let session_total = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"]
+        .iter()
+        .filter_map(|name| record["totals"][*name].as_u64())
+        .reduce(|sum, value| sum + value);
+    for event in batch {
+        let Some(slot) = turn_end_usage(event) else { continue };
+        let base = slot.take().unwrap_or_default();
+        *slot = Some(TokenUsage {
+            freshness: ContextFreshness::Current,
+            input_tokens: Some(input),
+            cached_input_tokens: Some(cached),
+            cache_write_tokens: Some(written),
+            output_tokens: Some(output),
+            // The provider prices every prompt token, cached or not, so the
+            // turn's traffic is the sum of all four buckets.
+            turn_processed_tokens: Some(input + cached + written + output),
+            total_processed_tokens: session_total,
+            ..base
+        });
+    }
+}
+
 async fn pump(
     s: Arc<AppState>, tid: String, session: Arc<Session>, events: Receiver<AgentEvent>,
     mut translator: Translator, startup_events: Vec<AgentEvent>,
@@ -2671,6 +2774,9 @@ async fn pump(
                     None => break,
                 },
             }
+        }
+        if pool::usage_channel(&session.adapter_id) {
+            merge_usage_channel(&state_dir(&s), &tid, &mut batch);
         }
         let mut attempts = 0u64;
         let committed = loop {
@@ -3370,6 +3476,56 @@ pub async fn rewind(s: &Arc<AppState>, tid: &str, body: &Value, key: &str) -> ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn turn_end(usage: Option<TokenUsage>) -> AgentEvent {
+        AgentEvent::Origin {
+            turn_id: "native-1".into(),
+            agent_id: None,
+            event: Box::new(AgentEvent::TurnCompleted {
+                turn_id: "native-1".into(),
+                status: agent::TurnStatus::Completed,
+                usage,
+            }),
+        }
+    }
+
+    /// The engine wraps attributable events in `Origin`, so an unwrapped match
+    /// misses the turn end and the record is silently dropped.
+    #[test]
+    fn the_side_channel_is_folded_into_a_turn_end_wrapped_in_an_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = pool::usage_channel_file(dir.path(), "thread-1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"v":1,"turn":1,
+            "usage":{"input_tokens":240,"output_tokens":56,"cache_read_tokens":27392,"cache_write_tokens":7},
+            "totals":{"input_tokens":270,"output_tokens":60,"cache_read_tokens":27000,"cache_write_tokens":7}}"#)
+            .unwrap();
+        let mut batch = vec![turn_end(None)];
+        merge_usage_channel(dir.path(), "thread-1", &mut batch);
+        let AgentEvent::Origin { event, .. } = &batch[0] else { panic!("origin dropped") };
+        let AgentEvent::TurnCompleted { usage, .. } = event.as_ref() else { panic!("turn end dropped") };
+        let usage = usage.as_ref().expect("usage merged");
+        assert_eq!(usage.input_tokens, Some(240));
+        assert_eq!(usage.cached_input_tokens, Some(27392));
+        assert_eq!(usage.cache_write_tokens, Some(7));
+        assert_eq!(usage.output_tokens, Some(56));
+        assert_eq!(usage.turn_processed_tokens, Some(240 + 56 + 27392 + 7));
+        assert_eq!(usage.total_processed_tokens, Some(270 + 60 + 27000 + 7));
+        assert!(!path.exists(), "the record is consumed, never replayed");
+    }
+
+    /// A record written before the turn end arrives belongs to the turn that
+    /// ends: batches that only carry setup must not swallow it.
+    #[test]
+    fn a_batch_without_a_turn_end_keeps_the_record_for_the_turn_that_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = pool::usage_channel_file(dir.path(), "thread-2");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"v":1,"turn":1,"usage":{"input_tokens":1,"output_tokens":1}}"#).unwrap();
+        let mut batch = vec![AgentEvent::TurnStarted { turn_id: "native-1".into() }];
+        merge_usage_channel(dir.path(), "thread-2", &mut batch);
+        assert!(path.exists());
+    }
 
     #[test]
     fn restart_settles_native_children_only_from_their_own_terminal_tool() {

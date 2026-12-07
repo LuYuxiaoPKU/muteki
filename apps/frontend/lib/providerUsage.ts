@@ -34,7 +34,7 @@ const ENGINES: Record<string, string> = {
   pi: "Pi", kimi: "Kimi", omp: "OMP", devin: "Devin", droid: "Droid", agy: "Antigravity", antigravity: "Antigravity",
   unknown: "辅助调用 / 未归属", reason: "辅助调用", dsh: "DeepSeek Harness",
 };
-export const UNSUPPORTED_LIMIT_ENGINES = ["pi", "kimi", "omp", "devin", "droid", "agy"] as const;
+export const UNSUPPORTED_LIMIT_ENGINES = ["pi", "kimi", "omp", "devin", "droid", "agy", "dsh"] as const;
 export const engineName = (engine: string) => ENGINES[engine] || engine || ENGINES.unknown;
 export const engineColor = (engine: string) => Object.hasOwn(ENGINES, engine) && /^[a-z]+$/.test(engine)
   ? `var(--eng-${engine}, var(--cx-accent))` : "var(--cx-accent)";

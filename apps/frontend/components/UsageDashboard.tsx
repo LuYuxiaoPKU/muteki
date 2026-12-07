@@ -24,7 +24,7 @@ import styles from "./UsageDashboard.module.css";
 
 const UsageLedger = lazy(() => import("./usage/UsageLedger").then(module => ({ default: module.UsageLedger })));
 const STORAGE_KEY = "muteki.usage.v2";
-const DEFAULT_ENGINES = ["codex", "claude", "cursor", "grok", "opencode", "pi", "kimi", "omp", "devin", "droid", "agy"];
+const DEFAULT_ENGINES = ["codex", "claude", "cursor", "grok", "opencode", "pi", "kimi", "omp", "devin", "droid", "agy", "dsh"];
 const ROLES: Record<string, string> = { worker: "Worker", assistant: "对话 Agent", reason: "Reason", titler: "标题 / 摘要", dispatch: "任务列表标题" };
 const PERIODS = [{ value: "1", label: "24 小时" }, { value: "7", label: "7 天" }, { value: "30", label: "30 天" }, { value: "90", label: "90 天" }];
 type ChallengeOption = { id: string; label: string };

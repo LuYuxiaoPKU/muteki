@@ -250,6 +250,18 @@ fn capture(pattern: &str, text: &str) -> Option<String> {
 }
 
 async fn latest_for(engine: &str, binary: &Path, installed: &str) -> Result<(String, String), Failure> {
+    if engine == "dsh" {
+        // The kernel is a source build pinned to a tag in the vendored tree, not
+        // a published artifact: there is no release channel to ask, and the
+        // only version this installation is meant to reach is the pin itself.
+        let pinned = super::version_policy::spec(engine)
+            .map(|spec| spec.baseline_version().to_owned())
+            .unwrap_or_default();
+        if pinned.is_empty() {
+            return Err(metadata_invalid("dsh 的基准版本没有登记"));
+        }
+        return Ok((pinned, "muteki:kernel-pin".to_owned()));
+    }
     if engine == "opencode" {
         let major = installed.split('.').next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(2).max(2);
         let package = "@opencode/cli";
@@ -318,6 +330,9 @@ pub async fn check(engine: &str, binary: &Path, runtime_version: &str) -> Value 
                     result["status"] = json!("current");
                     result["detail"] = json!("已是最新版本");
                 }
+            }
+            if engine == "dsh" {
+                result["detail"] = json!("内核是 vendor 源码的固定 tag 构建，版本由 ops/config/kernel.env 的 DSH_TAG 决定，没有发布通道");
             }
         }
         Err(failure) => {

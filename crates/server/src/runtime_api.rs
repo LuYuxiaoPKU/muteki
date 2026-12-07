@@ -255,10 +255,17 @@ fn added_engines(saved: &[Value]) -> HashMap<String, bool> {
 /// Engines listed by default keep every discovered adapter. Elsewhere the
 /// engine's own default adapter must be added explicitly, while the
 /// access-mode variants follow once an enabled instance of the engine exists.
+/// A retired engine is not offered by this build: no chat starts on an
+/// instance that was never saved, and the listing shows it as disabled.
+fn offered(engine: &EngineDescriptor) -> bool {
+    !engine.identity.retired
+}
+
 fn chat_admitted(engine: &EngineDescriptor, adapter: &AdapterDescriptor, added: &HashMap<String, bool>) -> bool {
-    engine.identity.default_enabled
-        || (engine.identity.default_adapter_id != adapter.adapter_id
-            && added.get(engine.engine()).copied().unwrap_or(false))
+    offered(engine)
+        && (engine.identity.default_enabled
+            || (engine.identity.default_adapter_id != adapter.adapter_id
+                && added.get(engine.engine()).copied().unwrap_or(false)))
 }
 
 /// Whether a conversation may start on an instance. Saved rows answer with
@@ -269,7 +276,7 @@ pub fn chat_startable(store: &crate::store::Store, adapter_id: &str, instance_id
     if let Some(row) = store.get(INSTANCES, &key_of(&id, instance_id)).ok().flatten() {
         return row["enabled"] != false;
     }
-    is_cli(adapter) || chat_admitted(engine, adapter, &added_engines(&store.list(INSTANCES).unwrap_or_default()))
+    offered(engine) && (is_cli(adapter) || chat_admitted(engine, adapter, &added_engines(&store.list(INSTANCES).unwrap_or_default())))
 }
 
 const ADOPTION_MARKER: &str = "runtime_agents_explicit_v1";
@@ -283,7 +290,7 @@ pub fn adopt_discovered_agents(store: &crate::store::Store) -> anyhow::Result<us
     }
     let added = added_engines(&store.list(INSTANCES)?);
     let healthy: Vec<_> = discovered_adapters("structured").into_iter()
-        .filter(|(engine, adapter)| !engine.identity.default_enabled && engine.identity.support_status == "supported"
+        .filter(|(engine, adapter)| !engine.identity.default_enabled && offered(engine) && engine.identity.support_status == "supported"
             && !added.contains_key(engine.engine())
             && health(store, &key_of(&adapter.adapter_id, "default")).is_some_and(|h| h["healthy"] == true))
         .collect();
@@ -319,7 +326,7 @@ fn discovered_view(store: &crate::store::Store, engine: &EngineDescriptor, adapt
         "label":if structured { format!("{}（结构化兼容）", engine.engine()) } else { format!("{}（CLI 默认）", engine.engine()) },
         "binary_path":health.as_ref().map(|h| h["binary_path"].clone()).unwrap_or(json!("")),
         "adapter_endpoint":"","endpoint":"","env_refs":{},
-        "enabled":(!structured || admitted) && health.as_ref().is_some_and(|h| h["healthy"] == true),
+        "enabled":offered(engine) && (!structured || admitted) && health.as_ref().is_some_and(|h| h["healthy"] == true),
         "transport":{},"launch_args":[],"discovered":true,"configured":false,
     });
     finish_view(store, engine, adapter, view)

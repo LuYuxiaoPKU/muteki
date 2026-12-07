@@ -145,6 +145,14 @@ pub const BASELINE_SPECS: &[BaselineSpec] = &[
         upgrade_note: "Antigravity 用于对话与 SRC 模式主控 Agent（不作为出战 Worker）；低于基准时请执行 `agy update`。",
         container_upgrade_note: "Antigravity 仅用于宿主机对话与 SRC 模式，不进入出战 Worker 容器。",
     },
+    BaselineSpec {
+        engine: "dsh",
+        display_name: "DeepSeek Harness",
+        upgrade_command: "ops/kernel-fetch.sh && ops/kernel-build.sh",
+        alt_upgrade_command: "node contract/run.mjs",
+        upgrade_note: "内核是从 DSH 官方仓库固定 tag 的源码构建，升级 = 改 ops/config/kernel.env 的 DSH_TAG，重跑 ops/kernel-fetch.sh、ops/kernel-build.sh，再用 node contract/run.mjs 过契约测试。",
+        container_upgrade_note: "Worker 容器使用同一份 vendor 源码的构建产物；升级内核后需要重建镜像。",
+    },
 ];
 
 pub fn spec(engine: &str) -> Option<&'static BaselineSpec> {
