@@ -136,15 +136,26 @@ if [ -z "${PI_KERNEL_RAG_OFF:-}" ] && [ -f "$pi_rag_ext" ]; then
     *) set -- --extension "$pi_rag_ext" "$@" ;;
   esac
 fi
-# Kernel-owned skills travel in the same release. They are advertised only when
-# the toolchain they describe exists here: the Worker image carries the file but
-# not a host's /home/luyx/ctf-tools, and a skill pointing at nothing is noise.
+# Kernel-owned skills travel in the same release. A skill that describes a host
+# path is advertised only where that path exists: the Worker image carries the
+# files but not a host's /home/luyx/ctf-*, and a skill pointing at nothing is
+# noise. PI_KERNEL_CTF_TOOLS / PI_KERNEL_CTF_KB relocate the two host ones.
 pi_skills=$pi_kernel_home/install/releases/$pi_current_version/extras/skills
-if [ -z "${PI_KERNEL_SKILLS_OFF:-}" ] && [ -d "$pi_skills/ctf-tools" ] \
-  && [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ]; then
+if [ -z "${PI_KERNEL_SKILLS_OFF:-}" ] && [ -d "$pi_skills" ]; then
   case " $* " in
     *" --version "*|*" -v "*|*" --help "*|*" -h "*|*" --export "*|*" --list-models "*) ;;
-    *) set -- --skill "$pi_skills/ctf-tools" "$@" ;;
+    *)
+      for pi_skill in "$pi_skills"/*/; do
+        [ -f "$pi_skill/SKILL.md" ] || continue
+        pi_skill_name=${pi_skill%/}
+        pi_skill_name=${pi_skill_name##*/}
+        case "$pi_skill_name" in
+          ctf-tools) [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ] || continue ;;
+          ctf-kb) [ -d "${PI_KERNEL_CTF_KB:-/home/luyx/ctf-kb}" ] || continue ;;
+        esac
+        set -- --skill "$pi_skill" "$@"
+      done
+      ;;
   esac
 fi
 exec "$pi_release_bin" "$@"

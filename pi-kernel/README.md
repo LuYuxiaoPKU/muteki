@@ -59,7 +59,7 @@ pi-kernel/
 ├── RAG.md                feasibility: a built-in retrieval layer for the kernel agent
 ├── build/                build harness for the vendored source (our package.json)
 ├── rag/                  the knowledge index builder and the extension serving it
-├── skills/               kernel-owned skills loaded by the launcher (ctf-tools)
+├── skills/               kernel-owned skills loaded by the launcher (ctf-tools, ctf-kb)
 ├── pi-home/              built Pi (gitignored, created by pi-vendor.sh + pi-build.sh)
 ├── scripts/
 │   ├── pi-vendor.sh             materialise/verify vendor/upstream-pi at the pin

@@ -173,6 +173,11 @@ either can be rebuilt alone. The tool answers `corpus: "ctf-kb"` from it, e.g.
 `ZipCrypto 明文攻击 bkcrack` → `/home/luyx/ctf-kb/misc/dsh/nullctf/ctf-skills/misc-forensics.md:259`,
 a card whose first line is exactly that attack.
 
+A companion skill (`pi-kernel/skills/ctf-kb`) ships in the release and tells the
+agent how that tree is laid out and which file answers which kind of question, so
+the index is for text and the skill is for structure. `ctf-tools` covers the
+toolchain the same way.
+
 The Worker image takes the same path with a different corpus: its `knowledge`
 stage indexes the fetched knowledge trees into `/home/kali/knowledge/index.sqlite`
 and sets `PI_KERNEL_RAG_INDEX` to it (`WORKER_KNOWLEDGE_INDEX=0` disables the
