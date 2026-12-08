@@ -103,7 +103,7 @@ else
 fi
 
 # 5. The kernel assets are in place.
-for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/install.sh pi-kernel/skills/ctf-tools/SKILL.md pi-kernel/skills/ctf-kb/SKILL.md; do
+for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/prune-indexed.mjs pi-kernel/rag/install.sh pi-kernel/skills/ctf-tools/SKILL.md pi-kernel/skills/ctf-kb/SKILL.md; do
   [ -e "$repo/$file" ] || bad "missing kernel asset: $file"
 done
 [ -f "$list" ] && ok "kernel assets present"
@@ -116,6 +116,17 @@ if grep -q 'pi_rag_ext=' "$repo/pi-kernel/scripts/pi-sync.sh" 2>/dev/null \
   ok "retrieval and kernel skills ship in the release and load from the launcher"
 else
   bad "the knowledge extension or the kernel skills are not wired into the release/launcher"
+fi
+
+# 5c. The Worker image gets the CTF knowledge base as a named build context (it
+#     is too large to copy into one) and prunes it back to the indexed files.
+if grep -q 'ctf-kb-src' "$repo/docker/worker/Dockerfile" 2>/dev/null \
+  && grep -q 'prune-indexed.mjs' "$repo/docker/worker/Dockerfile" 2>/dev/null \
+  && grep -q 'ctf-kb-src=' "$repo/docker/worker/build.sh" 2>/dev/null \
+  && grep -q 'ctf-kb-src=' "$repo/.github/workflows/release-images.yml" 2>/dev/null; then
+  ok "the Worker image indexes and prunes the CTF knowledge base from a build context"
+else
+  bad "the Worker image's ctf-kb stage is not wired through the Dockerfile, build.sh and CI"
 fi
 
 # 6. The vendored Pi source is unmodified and still at the pinned commit.

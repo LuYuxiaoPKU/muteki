@@ -178,10 +178,30 @@ agent how that tree is laid out and which file answers which kind of question, s
 the index is for text and the skill is for structure. `ctf-tools` covers the
 toolchain the same way.
 
-The Worker image takes the same path with a different corpus: its `knowledge`
-stage indexes the fetched knowledge trees into `/home/kali/knowledge/index.sqlite`
-and sets `PI_KERNEL_RAG_INDEX` to it (`WORKER_KNOWLEDGE_INDEX=0` disables the
-build).
+The Worker image takes the same path. Its `knowledge` stage indexes the fetched
+knowledge trees into `/home/kali/knowledge/index.sqlite` (label `worker`), and a
+`ctf-kb` stage adds this corpus:
+
+```bash
+MUTEKI_CTF_KB=/home/luyx/ctf-kb docker/worker/build.sh   # default: ~/ctf-kb
+WORKER_CTF_KB=0 docker/worker/build.sh                   # build without it
+```
+
+The corpus cannot go through the build context — 6.2 GB copied for every build —
+so it arrives as a BuildKit named context (`--build-context ctf-kb-src=<dir>`) and
+is indexed at the path it ships at (`/home/kali/ctf-kb`, absolute paths, so a hit
+opens in the container). It is then **pruned to exactly what the index covers**:
+`rag/prune-indexed.mjs` deletes the wordlists, binaries and oversized files the
+builder skipped, and the empty directories they leave. That turns a 6.2 GB corpus
+into ~1.2 GB of readable files next to a 2.23 GB index, where shipping it whole
+would add ~5 GB that no query can ever hit. The measured simulation over `web/`
+kept 22,898 of 23,018 files and every hit still opened.
+
+The image sets `PI_KERNEL_RAG_INDEXES` to both indexes, so `knowledge_search`
+answers from the fetched corpora and the CTF knowledge base in one call; CI has
+no corpus and builds with an empty context and `WORKER_CTF_KB=0`, which leaves
+the second path configured but absent — the extension reports that only in
+`details.skipped`, never in the tool result.
 
 ## 5. Security
 
@@ -201,9 +221,10 @@ not a note in a prompt:
 - **Isolation.** The index lives under `<state>/pi-agent/<scope>/rag/`, created
   `0700` by `agent_runtime/isolation.rs`, so two projects never see each other's
   session-derived index.
-- **Integrity.** The worker index is baked at image build and opened read-only
+- **Integrity.** The worker indexes are baked at image build and opened read-only
   (`{ readOnly: true }`), so a compromised agent cannot rewrite its own knowledge
-  base between runs.
+  base between runs; the pruned CTF corpus is a copy inside the image, never a
+  bind of the host tree it came from.
 
 ## 6. Risks
 
@@ -214,7 +235,7 @@ not a note in a prompt:
 | Token cost per query (5 × ~200 tokens + tool schema) | low | caps in the tool, `defaultActive`/`exposure` for lazy loading |
 | Index staleness after edits | low | manifest hash + rebuild-on-mismatch, `knowledge.stale` |
 | Second search stack to maintain | medium | it is one builder + one extension; the alternative (MCP server) is a whole process |
-| Index size in the image | low | ~2× the corpus text; measure inside the `knowledge` stage |
+| Index (and corpus) size in the image | low when opted in | the fetched corpora index to ~40 MB; the optional `ctf-kb` adds a 2.23 GB index plus ~1.2 GB of pruned corpus, and is off in CI |
 
 ## 7. How to decide the phases
 

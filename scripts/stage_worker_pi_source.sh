@@ -32,6 +32,7 @@ cp -a "$vendor/." "$dest/vendor/upstream-pi/"
 cp "$repo/pi-kernel/pi.lock.json" "$dest/pi-kernel/pi.lock.json"
 cp "$build/package.json" "$build/package-lock.json" "$dest/pi-kernel/build/"
 cp "$repo/pi-kernel/scripts/pi-build.sh" "$repo/pi-kernel/scripts/pi-sync.sh" "$dest/pi-kernel/scripts/"
-cp "$repo/pi-kernel/rag/build-index.mjs" "$repo/pi-kernel/rag/knowledge-search.ts" "$dest/pi-kernel/rag/"
+cp "$repo/pi-kernel/rag/build-index.mjs" "$repo/pi-kernel/rag/knowledge-search.ts" \
+   "$repo/pi-kernel/rag/prune-indexed.mjs" "$dest/pi-kernel/rag/"
 cp -a "$repo/pi-kernel/skills/." "$dest/pi-kernel/skills/"
 printf 'stage: pi source staged at %s (%s)\n' "${dest#$repo/}" "$(du -sh "$dest" | cut -f1)"

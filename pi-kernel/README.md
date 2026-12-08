@@ -44,6 +44,9 @@ exists at `vendor/upstream-tcode/crates/agent/src/pi.rs`: a persistent
 6. **Built-in retrieval** — every release carries a `knowledge_search` tool over
    an FTS5 index of the whole project, plus one index per registered corpus; the
    launcher loads it, so no caller passes a flag (`MANIFEST.md` K6, `RAG.md`).
+   The Worker image bakes its own corpora the same way, and takes the host's CTF
+   knowledge base as a build context (`MUTEKI_CTF_KB`, opt out with
+   `WORKER_CTF_KB=0`).
 7. **Kernel-owned skills** — skills this build owns live in `pi-kernel/skills/`,
    travel in the release and are loaded with an explicit `--skill`
    (`MANIFEST.md` K7).

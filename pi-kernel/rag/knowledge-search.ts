@@ -4,9 +4,11 @@
 // Indexes are opened lazily, on the first tool call, so loading this extension
 // costs a compile and nothing else. `PI_KERNEL_RAG_INDEXES` names them
 // colon-separated (the launcher fills it from `rag/indexes.txt`); a single index
-// via `PI_KERNEL_RAG_INDEX` is still understood. A missing index is a sentence
-// in the tool result, never a failed turn, and `PI_KERNEL_RAG_AUTOBUILD=1` lets
-// the tool build the first one.
+// via `PI_KERNEL_RAG_INDEX` is still understood. A missing index is never a
+// failed turn: if every index is missing the tool says so, and when some are
+// present the absent ones are only in `details.skipped` — an image built without
+// an optional corpus still names it. `PI_KERNEL_RAG_AUTOBUILD=1` lets the tool
+// build the first one.
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
@@ -104,10 +106,15 @@ function open() {
     if (!built.ok) return { error: `知识库索引构建失败（${built.root}）：${built.detail}` };
   }
   const indexes = [];
+  const skipped = [];
   const failures = [];
   for (const path of paths) {
+    // A configured index that is not there is normal: an image built without an
+    // optional corpus still names it (the Worker's `ctf-kb`). That is a detail,
+    // not a complaint in the tool result — only an index that is present and
+    // will not open is a failure.
     if (!existsSync(path)) {
-      failures.push(`缺少索引 ${path}`);
+      skipped.push(path);
       continue;
     }
     const opened = openOne(path);
@@ -117,12 +124,12 @@ function open() {
   if (indexes.length === 0) {
     return {
       error: [
-        `知识库索引不可用：${failures.join("；") || "未配置"}`,
+        `知识库索引不可用：${[...skipped.map((path) => `缺少索引 ${path}`), ...failures].join("；") || "未配置"}`,
         `运行 pi-kernel/rag/install.sh 构建索引，或设置 PI_KERNEL_RAG_AUTOBUILD=1 让它自行构建。`,
       ].join("\n"),
     };
   }
-  return { indexes, failures, root: sourceRoot(), autobuild };
+  return { indexes, skipped, failures, root: sourceRoot(), autobuild };
 }
 
 function head() {
@@ -233,7 +240,7 @@ export default function knowledgeSearch(pi) {
       if (opened.failures?.length) notes.push(...opened.failures);
       if (merged.length === 0) {
         const text = [`没有命中（语料：${corpora.join("、")}）。`, ...notes].join("\n");
-        return { content: [{ type: "text", text }], details: { hits: 0, corpora } };
+        return { content: [{ type: "text", text }], details: { hits: 0, corpora, skipped: opened.skipped } };
       }
       let budget = MAX_CHARS;
       const blocks = [];
@@ -254,6 +261,7 @@ export default function knowledgeSearch(pi) {
         details: {
           hits: blocks.length,
           corpora,
+          skipped: opened.skipped,
           indexes: opened.indexes.map((index) => ({ label: index.label, path: index.path, built_at: index.meta.built_at })),
         },
       };

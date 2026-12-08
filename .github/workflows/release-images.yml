@@ -116,12 +116,19 @@ jobs:
               -o "$GITHUB_WORKSPACE/docker/worker/runtime_agent-$TARGET_ARCH" .
           python3 scripts/prepare_worker_capabilities.py
           scripts/stage_worker_pi_source.sh
+          # The CTF knowledge base is a corpus on the builder's own disk
+          # (pi-kernel/RAG.md). CI has none, so the named context is an empty
+          # directory and the image is built without it.
+          empty_ctf_kb="$RUNNER_TEMP/empty-ctf-kb"
+          mkdir -p "$empty_ctf_kb"
           mkdir -p image-evidence
           df -B1 > image-evidence/disk-before.txt
           (while sleep 10; do date -u; df -B1 "$GITHUB_WORKSPACE"; done) > image-evidence/disk-samples.txt &
           disk_monitor=$!
           trap 'kill "$disk_monitor" 2>/dev/null || true' EXIT
           docker buildx build --pull --no-cache --platform "linux/$TARGET_ARCH" --load \
+            --build-context "ctf-kb-src=$empty_ctf_kb" \
+            --build-arg WORKER_CTF_KB=0 \
             -f docker/worker/Dockerfile -t "$ref" docker/worker
           scripts/verify_worker_image.sh --image "$ref" --variant curated \
             --platform "linux/$TARGET_ARCH" | tee image-evidence/verification.txt
@@ -136,6 +143,8 @@ jobs:
           docker buildx build --platform "linux/$TARGET_ARCH" --push \
             --sbom=true --provenance=mode=max \
             --metadata-file image-evidence/published.json \
+            --build-context "ctf-kb-src=$empty_ctf_kb" \
+            --build-arg WORKER_CTF_KB=0 \
             -f docker/worker/Dockerfile "${tags[@]}" docker/worker
       - uses: actions/upload-artifact@v7.0.2
         if: always()

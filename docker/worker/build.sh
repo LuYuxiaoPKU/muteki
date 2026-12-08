@@ -19,7 +19,22 @@ python3 "$REPO/scripts/prepare_worker_capabilities.py"
 # The engine runtime is built from the vendored source inside the image, so the
 # source has to be in the build context (the context stays docker/worker).
 "$REPO/scripts/stage_worker_pi_source.sh"
-trap '"$REPO/scripts/stage_worker_pi_source.sh" --clean' EXIT
+# The CTF knowledge base is a host corpus (pi-kernel/RAG.md): too large to copy
+# into the build context, so it travels as a named build context, or as an empty
+# directory when there is none. MUTEKI_CTF_KB names the tree; WORKER_CTF_KB=0 in
+# the environment skips it even when present.
+ctf_kb_cleanup=
+trap '"$REPO/scripts/stage_worker_pi_source.sh" --clean; [ -z "$ctf_kb_cleanup" ] || rm -rf "$ctf_kb_cleanup"' EXIT
+ctf_kb="${MUTEKI_CTF_KB:-$HOME/ctf-kb}"
+worker_ctf_kb=1
+if [ "${WORKER_CTF_KB:-1}" = "0" ] || [ ! -d "$ctf_kb" ]; then
+  echo ">> no CTF knowledge base at $ctf_kb; building the Worker without it" >&2
+  ctf_kb_cleanup="$(mktemp -d)"
+  ctf_kb="$ctf_kb_cleanup"
+  worker_ctf_kb=0
+else
+  echo ">> CTF knowledge base: $ctf_kb"
+fi
 
 echo ">> [1/3] cross-compiling runtime-agent (linux/$ARCH, static)..."
 RUNTIME_AGENT="$HERE/runtime_agent-$ARCH"
@@ -87,6 +102,8 @@ if [[ -n "${MUTEKI_PIP_INDEX_URL:-}" ]]; then
 fi
 docker build --pull --platform "linux/$ARCH" --load \
   "${build_args[@]}" \
+  --build-context "ctf-kb-src=$ctf_kb" \
+  --build-arg "WORKER_CTF_KB=$worker_ctf_kb" \
   -t "$TAG" "$HERE"
 
 echo ">> [3/3] verifying nine container engines + core tools..."

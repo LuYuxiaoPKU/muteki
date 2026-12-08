@@ -205,11 +205,12 @@ back after a merge.
 
 - **files** `pi-kernel/rag/knowledge-search.ts` *(new)*,
   `pi-kernel/rag/build-index.mjs` *(new)*, `pi-kernel/rag/install.sh` *(new)*,
+  `pi-kernel/rag/prune-indexed.mjs` *(new)*,
   `pi-kernel/scripts/pi-build.sh` (copies `extras/rag` into the release),
   `pi-kernel/scripts/pi-sync.sh` (the launcher loads it and fills
   `PI_KERNEL_RAG_INDEXES`), `scripts/stage_worker_pi_source.sh` (stages it for
-  the image build), `docker/worker/Dockerfile` (builds the corpus index in the
-  `knowledge` stage)
+  the image build), `docker/worker/Dockerfile` (builds the corpus indexes in the
+  `knowledge` and `ctf-kb` stages)
 - **kind** new + edit
 - **what** every release carries a pi extension under `extras/rag/` that
   registers one tool, `knowledge_search`, over one or more FTS5 indexes. The
@@ -232,11 +233,20 @@ back after a merge.
   the project index does not pay for it.
 - **worker image** the `knowledge` stage builds the same FTS5 index over the
   fetched corpora (`/home/kali/knowledges`, `/home/kali/pocs`, nuclei templates)
-  into `/home/kali/knowledge/index.sqlite` and the image sets
-  `PI_KERNEL_RAG_INDEX` to it. `WORKER_KNOWLEDGE_INDEX=0` turns that off.
+  into `/home/kali/knowledge/index.sqlite`, labelled `worker`; `WORKER_KNOWLEDGE_INDEX=0`
+  turns that off. The `ctf-kb` stage takes the host's CTF knowledge base as a
+  named build context (`--build-context ctf-kb-src=<dir>`, default `~/ctf-kb`,
+  `MUTEKI_CTF_KB` to relocate, `WORKER_CTF_KB=0` to skip), indexes it at the path
+  it ships at (`/home/kali/ctf-kb`, label `ctf-kb`, `wordlists` excluded) and
+  then **prunes the staged copy to what the index covers** with
+  `rag/prune-indexed.mjs` — ~1.2 GB of readable files instead of the 6.2 GB
+  corpus, because a wordlist or a binary the builder skipped can never be a hit.
+  The image sets `PI_KERNEL_RAG_INDEXES` to both indexes.
 - **off switch** `PI_KERNEL_RAG_OFF=1` (launcher) or `PI_KERNEL_RAG_AUTOBUILD=1`
-  to let a container build an index for its own workspace. A missing index is a
-  message in the tool result, never a failed turn.
+  to let a container build an index for its own workspace. A missing index is
+  never a failed turn: if every index is missing the tool says so, and when some
+  are present the absent ones are only reported in `details.skipped` (the Worker
+  image names the `ctf-kb` index even when it was built without the corpus).
 
 ### K7 — Kernel-owned skills ship with the release
 
@@ -259,8 +269,9 @@ back after a merge.
 - **host-bound** both skills describe `/home/luyx/ctf-*`, so the launcher
   advertises each only when its directory exists (`PI_KERNEL_CTF_TOOLS` and
   `PI_KERNEL_CTF_KB` relocate them, `PI_KERNEL_SKILLS_OFF=1` disables the whole
-  set). The Worker image carries the files but not a host toolchain or corpus,
-  and advertises neither.
+  set). The Worker image carries the files but neither host path; a corpus it
+  does carry lives at `/home/kali/ctf-kb` and is reached through
+  `knowledge_search` (K6), not through these skills.
 
 ---
 
