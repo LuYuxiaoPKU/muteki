@@ -22,7 +22,7 @@
   <a href="https://atomgit.com/FishCodeTech/muteki"><img src="https://atomgit.com/FishCodeTech/muteki/star/badge.svg" alt="AtomGit project mirror"></a>
   <a href="https://github.com/FishCodeTech/muteki/issues"><img src="https://img.shields.io/github/issues/FishCodeTech/muteki" alt="Issues"></a>
   <a href="https://muteki.codes/docs/benchmarks/"><img src="https://img.shields.io/badge/NYU_CTF_Bench_(Python)-200%2F200_solved-brightgreen" alt="Benchmark"></a>
-  <a href="https://muteki.codes/docs/runtime-and-configuration/"><img src="https://img.shields.io/badge/engines-9_CLIs-orange" alt="九类 CLI 引擎；实际可用性取决于凭据与运行环境"></a>
+  <a href="pi-kernel/README.md"><img src="https://img.shields.io/badge/engines-pi_only-orange" alt="本构建只运行内置的 pi 引擎"></a>
 </p>
 
 <p align="center">
@@ -33,7 +33,17 @@
 
 **無敵 · Project Muteki** 是一款基于 Remix Engineering 的开源 Coding Agent 控制平面。它通过统一的多 Agent 调度与上下文协调机制，自动分配任务、沉淀共享证据并接管运行环境、引擎凭据、并发预算与实时人工干预，让多个异构 Agent 像蜂群一样协同推进目标。
 
-当前兼容 **Claude、Codex、Cursor、Pi、OMP、Kimi、Grok、OpenCode、Droid** 等主流 CLI 引擎，覆盖对话、CTF、渗透测试、SRC 赏金与比赛等工作区，并持续向通用研发与复杂工程协作演进。
+> **本分支只运行 pi。** 架构保持 Muteki 原样，但唯一可运行的引擎是仓库内置的
+> **pi**（`pi-kernel/`）。其余引擎接入（Claude、Codex、Cursor、OMP、Kimi、Grok、
+> OpenCode、Droid、Antigravity、Devin）已全部删除：没有描述符、没有 adapter id、
+> 没有传输层、没有二进制解析。这样对两个上游都更容易接受更新——Muteki 上游与
+> `@earendil-works/pi-coding-agent` 上游；说明见
+> [pi-kernel/README.md](pi-kernel/README.md) 与
+> [pi-kernel/UPSTREAM.md](pi-kernel/UPSTREAM.md)。
+
+Muteki 本身是开源编码 Agent 控制平面，兼容 **Claude、Codex、Cursor、Pi、OMP、
+Kimi、Grok、OpenCode、Droid** 等主流 CLI 引擎，覆盖对话、CTF、渗透测试、
+SRC 赏金与比赛等工作区，并持续向通用研发与复杂工程协作演进。
 
 - **官网与完整文档**：[muteki.codes](https://muteki.codes/) · [文档中心](https://muteki.codes/docs/)（[快速开始](https://muteki.codes/docs/quick-start/) · [配置手册](https://muteki.codes/docs/configuration/) · [工作区指南](https://muteki.codes/docs/ctf/) · [实战成绩](https://muteki.codes/docs/benchmarks/)）
 - **仓库与反馈**：正式发布与公开反馈见 [FishCodeTech/muteki](https://github.com/FishCodeTech/muteki)（镜像 [AtomGit](https://atomgit.com/FishCodeTech/muteki)） · [更新日志](CHANGELOG.md) · [安全报告](SECURITY.md) · [GNU AGPL-3.0](LICENSE)

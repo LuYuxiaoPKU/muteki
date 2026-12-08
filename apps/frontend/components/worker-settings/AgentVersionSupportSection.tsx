@@ -43,18 +43,10 @@ const MODE_ROWS: { mode: PolicyModeId; label: string }[] = [
   { mode: "src", label: "SRC" },
 ];
 
+// Skeleton rows shown before the version policy loads. One engine: pi is the
+// only engine this build can start, so this list is one row long.
 const PLACEHOLDER_VERSION_ENGINES: ReadonlyArray<{ engine: string; display_name: string; worker_capable: boolean }> = [
-  { engine: "codex", display_name: "Codex", worker_capable: true },
-  { engine: "claude", display_name: "Claude Code", worker_capable: true },
-  { engine: "cursor", display_name: "Cursor", worker_capable: true },
-  { engine: "grok", display_name: "Grok", worker_capable: true },
-  { engine: "opencode", display_name: "OpenCode", worker_capable: true },
   { engine: "pi", display_name: "Pi", worker_capable: true },
-  { engine: "kimi", display_name: "Kimi Code", worker_capable: true },
-  { engine: "omp", display_name: "OMP", worker_capable: true },
-  { engine: "devin", display_name: "Devin CLI", worker_capable: true },
-  { engine: "droid", display_name: "Droid", worker_capable: true },
-  { engine: "agy", display_name: "Antigravity (agy)", worker_capable: false },
 ];
 
 export function AgentVersionSupportSection({

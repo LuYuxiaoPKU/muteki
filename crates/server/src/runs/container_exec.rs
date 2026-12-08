@@ -3480,10 +3480,12 @@ pub async fn prepare_container_worker_env(
 pub const WEB_TOOLS_ENV: &str = "MUTEKI_AGENT_WEB_TOOLS";
 
 pub fn check_web_tools_withholding(engine: &str) -> Result<(), RuntimeError> {
+    // pi has CLI switches that withhold its built-in search/fetch tools. A build
+    // with one engine therefore has exactly one admissible name here.
     match engine.trim().to_ascii_lowercase().as_str() {
-        "claude" | "codex" | "pi" => Ok(()),
+        "pi" => Ok(()),
         other => Err(RuntimeError::unsupported(format!(
-            "引擎 {other} 无法在命令行禁用内置搜索工具；请在发起任务时开启 Agent 搜索工具，或改用 Claude、Codex、Pi"
+            "引擎 {other} 无法在命令行禁用内置搜索工具；本构建只运行 Pi，请在发起任务时开启 Agent 搜索工具"
         ))),
     }
 }
@@ -3493,11 +3495,6 @@ pub fn local_web_tools_withholding_args(engine: &str) -> Result<Vec<String>, Run
     let normalized = engine.trim().to_ascii_lowercase();
     check_web_tools_withholding(&normalized)?;
     Ok(match normalized.as_str() {
-        "claude" => vec![
-            "--disallowedTools".to_owned(),
-            "WebSearch,WebFetch".to_owned(),
-        ],
-        "codex" => vec!["-c".to_owned(), "web_search=\"disabled\"".to_owned()],
         // Restrict Pi to its local file/shell tools and skip user MCP/extensions when web tools are withheld.
         "pi" => vec![
             "--tools".to_owned(),
@@ -3505,30 +3502,20 @@ pub fn local_web_tools_withholding_args(engine: &str) -> Result<Vec<String>, Run
             "--no-mcp".to_owned(),
             "--no-extensions".to_owned(),
         ],
-        _ => unreachable!(),
+        _ => unreachable!("check_web_tools_withholding admitted a non-pi engine"),
     })
 }
 
 /// The Run asked for the engine's own search/fetch tools to be withheld. Network egress is a
 /// separate policy; engines without a CLI switch fail instead of running with the tools enabled.
-fn withhold_web_tools(engine: &str, argv: &mut Vec<String>) -> Result<(), RuntimeError> {
+fn withhold_web_tools(engine: &str, _argv: &mut Vec<String>) -> Result<(), RuntimeError> {
+    // pi-only build: pi's withholding switches
+    // (`--tools … --no-mcp --no-extensions`) are chosen by
+    // `local_web_tools_withholding_args`, which the Worker launch path calls.
+    // This CLI path has nothing engine-specific left to splice into argv; the
+    // check still refuses an engine that cannot withhold at all.
     let normalized = engine.trim().to_ascii_lowercase();
-    check_web_tools_withholding(&normalized)?;
-    match normalized.as_str() {
-        "claude" => argv.extend([
-            "--disallowedTools".to_owned(),
-            "WebSearch,WebFetch".to_owned(),
-        ]),
-        "codex" => {
-            argv.splice(
-                2..2,
-                ["-c".to_owned(), "web_search=\"disabled\"".to_owned()],
-            );
-        }
-        "pi" => {}
-        _ => unreachable!(),
-    }
-    Ok(())
+    check_web_tools_withholding(&normalized)
 }
 pub fn build_container_cli_invocation(
     engine: &str,

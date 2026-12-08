@@ -37,10 +37,9 @@ const MODES: { id: Mode; label: string; description: string }[] = [
   { id: "ctf", label: "CTF", description: "用于新启动的 CTF Worker，按引擎投放到任务工作区。" },
   { id: "pentest", label: "渗透测试", description: "用于新启动的渗透 Worker；MCP 状态按 Run 隔离。" },
 ];
-const ENGINES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", cursor: "Cursor", pi: "Pi",
-  omp: "OMP", kimi: "Kimi", grok: "Grok", opencode: "OpenCode", devin: "Devin", droid: "Droid", agy: "Antigravity",
-};
+// pi-only build: extension compatibility is configured per engine, and this
+// build runs one engine.
+const ENGINES: Record<string, string> = { pi: "Pi" };
 const SOURCE_KIND_OPTIONS = [
   { value: "local-dir", label: "服务宿主目录" },
   { value: "archive", label: "服务宿主压缩包" },
@@ -101,7 +100,7 @@ export function AgentExtensionsSettings({navigation}: {navigation: SettingsNavig
   const runId = params.get("run") || "";
   const runs = useRunList(15000);
   const sourceTab: SourceTab = params.get("source") === "native" ? "native" : "managed";
-  const engine = ENGINES[params.get("engine") || ""] ? params.get("engine")! : "codex";
+  const engine = ENGINES[params.get("engine") || ""] ? params.get("engine")! : "pi";
   const updateQuery = (patch: Record<string, string>) => {
     const next = new URLSearchParams(params);
     Object.entries(patch).forEach(([key, value]) => { if (value) next.set(key, value); else next.delete(key); });

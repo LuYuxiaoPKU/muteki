@@ -2,9 +2,13 @@
 
 This repository is **Muteki's control plane with Pi as its only engine**.
 
-Everything the pi-only build adds on top of upstream Muteki lives in this
-directory. Nothing else in the tree is ours, which is the whole point: keeping
-the difference small is what makes `git merge upstream/main` cheap.
+This directory holds the kernel-own assets and the complete record of every
+difference from upstream Muteki. The differences themselves are unavoidable —
+one descriptor table, one transport enum, and a handful of per-engine `match`
+arms — so they are kept as small and as *enumerated* as possible: each one has a
+row in `MANIFEST.md`, and everything that could simply be deleted is listed in
+`deletions.txt` and replayed by a script. That is what makes
+`git merge upstream/main` cheap.
 
 ## Why this shape
 
@@ -68,8 +72,10 @@ pi-kernel/scripts/verify-single-engine.sh    # is this tree still pi-only?
 | Adapter | `vendor/upstream-tcode/crates/agent/src/pi.rs` | `pi --mode rpc` JSONL |
 | Worker | `crates/server/src/runs/local_pi.rs` | the CTF/Run worker on the same adapter |
 
-## Not ours
+## Upstream files we do touch
 
 `apps/frontend`, `crates/desktop`, `crates/channel`, `cmd/runtime-agent`,
-`vendor/upstream-*` — upstream Muteki. Touch them only when a descriptor change
-forces a follow-up, and record it in `MANIFEST.md`.
+`vendor/upstream-*` are upstream Muteki. We edit them only where a descriptor
+change forces a follow-up — a settings list, a badge, a worker table — and every
+such edit is a row in `MANIFEST.md` X4. `vendor/upstream-tcode` is deliberately
+*not* pruned (`MANIFEST.md` N1).

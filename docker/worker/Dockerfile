@@ -65,7 +65,7 @@ RUN --mount=type=cache,target=/root/.npm \
     npm install -g npm@11.20.0 --registry "$NPM_REGISTRY" && \
     npm install -g --registry "$NPM_REGISTRY" --foreground-scripts --loglevel=info \
       --fetch-timeout=120000 --fetch-retries=2 \
-      --allow-scripts=@anthropic-ai/claude-code,@moonshot-ai/kimi-code,@opencode/cli,droid,agent-browser,@google/genai,protobufjs \
+      --allow-scripts=agent-browser,@google/genai,protobufjs \
       $(python3 -c 'import json; print(" ".join(r["npm_package"]+"@"+r["version"] for r in json.load(open("/opt/muteki/engines.json")) if "npm_package" in r))') \
       agent-browser@0.41.0 playwright@1.64.1 && \
     npm list -g --depth=0 --json > /opt/muteki/npm-packages.json

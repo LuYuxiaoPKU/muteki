@@ -22,7 +22,7 @@
   <a href="https://atomgit.com/FishCodeTech/muteki"><img src="https://atomgit.com/FishCodeTech/muteki/star/badge.svg" alt="AtomGit project mirror"></a>
   <a href="https://github.com/FishCodeTech/muteki/issues"><img src="https://img.shields.io/github/issues/FishCodeTech/muteki" alt="Issues"></a>
   <a href="https://muteki.codes/en/docs/benchmarks/"><img src="https://img.shields.io/badge/NYU_CTF_Bench_(Python)-200%2F200_solved-brightgreen" alt="Benchmark"></a>
-  <a href="https://muteki.codes/en/docs/runtime-and-configuration/"><img src="https://img.shields.io/badge/engines-9_CLIs-orange" alt="Nine CLI engines; availability depends on credentials and runtime"></a>
+  <a href="pi-kernel/README.md"><img src="https://img.shields.io/badge/engine-pi_only-orange" alt="This build runs the built-in pi engine only"></a>
 </p>
 
 <p align="center">
@@ -33,7 +33,21 @@
 
 **無敵 · Project Muteki** is an open-source control plane for coding agents built with Remix Engineering. Through unified multi-agent scheduling and context coordination, it dispatches tasks automatically, accumulates shared evidence, and manages runtimes, engine credentials, concurrency budgets, and live operator intervention so heterogeneous agents can advance toward one goal like a swarm.
 
-Muteki currently supports major CLI engines including **Claude, Codex, Cursor, Pi, OMP, Kimi, Grok, OpenCode, and Droid**, covering Chat, CTF, Penetration Testing, SRC Bounty, and Competition workspaces, while expanding toward general software engineering and complex collaboration.
+> **This fork is pi-only.** Muteki's architecture is kept intact, but the only
+> engine it can run is the **pi** kernel that ships inside the repository
+> (`pi-kernel/`). Every other engine integration — Claude, Codex, Cursor, OMP,
+> Kimi, Grok, OpenCode, Droid, Antigravity, Devin — has been removed: no
+> descriptor, no adapter id, no transport, no binary resolution. That keeps
+> `git merge upstream/main` cheap for both upstreams (Muteki and
+> `@earendil-works/pi-coding-agent`); see
+> [pi-kernel/README.md](pi-kernel/README.md) and
+> [pi-kernel/UPSTREAM.md](pi-kernel/UPSTREAM.md).
+
+Muteki itself is an open-source control plane for coding agents that supports
+major CLI engines including **Claude, Codex, Cursor, Pi, OMP, Kimi, Grok,
+OpenCode, and Droid**, covering Chat, CTF, Penetration Testing, SRC Bounty, and
+Competition workspaces, while expanding toward general software engineering and
+complex collaboration.
 
 - **Website & Full Documentation**: [muteki.codes](https://muteki.codes/en/) · [Documentation Hub](https://muteki.codes/en/docs/) ([Quick Start](https://muteki.codes/en/docs/quick-start/) · [Configuration](https://muteki.codes/en/docs/configuration/) · [Workspaces](https://muteki.codes/en/docs/ctf/) · [Benchmarks](https://muteki.codes/en/docs/benchmarks/))
 - **Repository & Feedback**: Official releases and public issues live at [FishCodeTech/muteki](https://github.com/FishCodeTech/muteki) (Mirror: [AtomGit](https://atomgit.com/FishCodeTech/muteki)) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [GNU AGPL-3.0](LICENSE)

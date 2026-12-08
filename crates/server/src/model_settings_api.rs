@@ -1053,7 +1053,6 @@ pub(crate) async fn runner_draft_catalog(state:&AppState,id:&str,engine:&str,pro
     let body=json!({"backend":"container","provider":provider});
     let result=match engine {
         "pi"=>draft_native_catalog::refresh_pi(state,id,&body).await,
-        "codex"|"claude"|"cursor"|"grok"|"opencode"|"kimi"|"omp"|"droid"=>draft_native_catalog::refresh_cli(state,id,&body,engine).await,
         _=>return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Unsupported container catalog engine")),
     }?;
     Ok(Json(result))

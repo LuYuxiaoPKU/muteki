@@ -26,37 +26,54 @@ git checkout pi-kernel
 git merge upstream/main
 ```
 
-`git rerere` is enabled in this checkout, so conflicts in the four known files
-are resolved once and replayed automatically afterwards.
+`git rerere` is enabled in this checkout, so a conflict that was resolved once
+is replayed automatically on the next merge.
 
-### The four conflict files (and nothing else)
+### The conflict surface
 
-Every intentional change to an upstream file lives in one of these, which is why
-the surface stays small:
+The surface has three tiers, and only the third needs reading during a merge.
+
+**Tier 1 — deletions (no hand-merge).** Everything this build removes is listed
+in `pi-kernel/deletions.txt` and re-applied by `scripts/replay-deletions.sh`. A
+modify/delete conflict on a removed path is resolved by the script, not by hand.
+
+**Tier 2 — the gate (small, deliberate, always the same files).**
 
 | File | Change | Recorded in |
 |---|---|---|
 | `crates/server/src/agent_runtime/descriptors.json` | one descriptor (pi) | `MANIFEST.md` D1 |
 | `crates/server/src/agent_runtime/descriptors.rs` | `native()`/`binary()` collapsed to pi, guard tests | `MANIFEST.md` D2, G1 |
 | `crates/server/src/agent_runtime/binaries.rs` | kernel `pi-home` resolved first | `MANIFEST.md` K1 |
-| `pi-kernel/*` | new files only, no upstream counterpart | — |
+| `pi-kernel/*` | new files only, no upstream counterpart | `MANIFEST.md` K2 |
 
-If a merge touches any **other** file in `crates/server/src/agent_runtime/`,
-`runs/` or `settings_metadata.rs`, that is a new divergence: record it in
-`MANIFEST.md` in the same commit.
+**Tier 3 — "collapse to the pi arm" edits.** Upstream files that carry one code
+path per engine. Each edit keeps the `pi` arm and replaces the rest with a
+default or a typed refusal, so the diff per file is a handful of lines rather
+than a rewrite. They are enumerated in `MANIFEST.md` X4; the list is short
+because the per-engine *drivers* were deleted (tier 1) rather than edited.
+
+`MANIFEST.md` is the authority for all three tiers. If a merge lands a
+divergence that is not recorded there, record it in the same commit — an
+undocumented divergence is the one thing that makes the next sync expensive.
 
 ### After the merge, always
 
 ```bash
 pi-kernel/scripts/replay-deletions.sh          # re-apply the pi-only deletions
 pi-kernel/scripts/verify-single-engine.sh      # is the tree still pi-only?
-cargo test -p muteki-server agent_runtime::descriptors   # the G1 tripwire
+RUSTC_WRAPPER= cargo test -p muteki-server --lib        # the whole suite
 ```
 
 `verify-single-engine.sh` and the `the_catalog_declares_exactly_one_engine`
-test are the two lights that must be green. If the merge reintroduced another
-engine, `replay-deletions.sh` + a `git checkout --theirs` of
-`descriptors.json` fixes it, and the test proves it.
+test are the two lights that must be green. `verify-single-engine.sh` checks
+invariants rather than file names — one engine, the `pi.rpc`/`cli.pi` adapter
+pair, every deleted path still absent, kernel resolution present — so
+intentional dead code (see `MANIFEST.md` N2) does not trip it.
+
+If the merge reintroduced an engine: `replay-deletions.sh`, then
+`git checkout --theirs` of `descriptors.json` and `descriptors.rs`, then the
+suite. A merge that only drifted a tier-3 file usually needs one arm restored
+from `MANIFEST.md` X4 and nothing else.
 
 ### Deliberate non-divergence
 

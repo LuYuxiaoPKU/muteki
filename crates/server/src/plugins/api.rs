@@ -76,7 +76,11 @@ async fn listing(State(s): State<Shared>, Query(query): Query<HashMap<String, St
 }
 
 pub(crate) async fn listing_with(s: &Shared, query: &HashMap<String, String>) -> Response {
-    let engine = query.get("engine").map(String::as_str).unwrap_or("codex").to_owned();
+    let engine = query
+        .get("engine")
+        .map(String::as_str)
+        .unwrap_or(descriptors::KERNEL_ENGINE)
+        .to_owned();
     let mode = query.get("mode").map(String::as_str).unwrap_or("chat").to_owned();
     let run_id = query.get("run_id").cloned().unwrap_or_default();
     if descriptors::find(&engine).is_none() {

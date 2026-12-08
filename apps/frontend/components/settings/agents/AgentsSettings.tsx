@@ -1022,7 +1022,7 @@ export function AgentsSettings({ taskSettings = false, navigation, onCredentials
             <div className="cx-settings-card" data-settings-anchor="agents-runtime" id="setting-agents-runtime">
               <div className="grid grid-cols-[44px_minmax(0,1fr)] items-center gap-3 px-4 py-3.5 @xl/agents:grid-cols-[44px_minmax(0,1fr)_auto] @xl/agents:gap-4">
                 <span className="grid size-11 shrink-0 place-items-center rounded-xl border border-cx-border bg-cx-bg">
-                  <EngineLogo engine={selection.engine || placeholderEngines[0]?.engine || "codex"} size={24} />
+                  <EngineLogo engine={selection.engine || placeholderEngines[0]?.engine || "pi"} size={24} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">

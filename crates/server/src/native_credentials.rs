@@ -367,7 +367,9 @@ pub async fn refresh_container(state: Arc<AppState>, id: &str, runtime_key: Stri
     if id.starts_with("system:") {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"detail":"系统登录仅适用于本地运行环境"}))));
     }
-    if !matches!(engine, "pi" | "kimi" | "omp" | "droid" | "grok" | "opencode" | "cursor" | "codex" | "claude") {
+    // pi-only build: the container catalog is wired for the kernel engine. Any
+    // other name has no descriptor, so `engine` is already empty above.
+    if engine != "pi" {
         return Err((StatusCode::NOT_IMPLEMENTED, Json(json!({"detail":format!("{engine} 容器模型目录尚未接入")}))));
     }
     let account_id = id.strip_prefix("account:").unwrap_or(&id);

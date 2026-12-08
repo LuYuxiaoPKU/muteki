@@ -64,6 +64,18 @@ back after a merge.
 
 ---
 
+### D3 — `README.md` / `README_CN.md` declare the pi-only scope
+
+- **file** `README.md`, `README_CN.md`
+- **kind** edit
+- **what** the `engines-9_CLIs` badge becomes `engines-pi_only`, and a short
+  blockquote states which engines were removed and where the merge runbooks
+  live. The upstream marketing paragraph is kept, attributed to Muteki itself.
+- **why** A build that can start one engine must not advertise nine. The badge
+  and the paragraph are the first thing a reader sees.
+- **replay** Two contiguous hunks; conflicts only if upstream rewrites the
+  intro copy.
+
 ## K · Kernel runtime (integration points at the internal Pi)
 
 ### K1 — Kernel `pi-home` resolves before any installed `pi`
@@ -174,7 +186,11 @@ and why nothing in a pi-only build can reach it.
   | `native_operations.rs` | operation table → pi only; the OpenCode manual-compaction branch removed |
   | `composer.rs` | project skill roots → pi + `.agents/skills` |
   | `runtime_guardian.rs` | removed `owns_tcp_listener` / `verified_member` (only the AGY driver used them) |
-  | `runs/container_exec.rs`, `docker/*/engines.json`, `docker/*/minimum_versions.json` | engine lists → pi only |
+  | `runs/container_exec.rs`, `docker/*/engines.json`, `docker/*/minimum_versions.json`, `docker/worker/Dockerfile` | engine lists → pi only; the npm `--allow-scripts` allowlist keeps only the packages still installed |
+  | `apps/frontend/components/AgentExtensionsSettings.tsx` | extension compatibility engine picker → pi only, default engine `pi` |
+  | `apps/frontend/components/worker-settings/AgentVersionSupportSection.tsx` | placeholder version rows → pi only |
+  | `apps/frontend/components/UsageDashboard.tsx`, `apps/frontend/lib/providerUsage.ts` | usage engine list and "no usage limit" list → pi only |
+  | `apps/frontend/components/settings/agents/AgentsSettings.tsx` | logo fallback engine `codex` → `pi` |
 
 - **why one choke point where possible** `host_import::import` is the single
   entry for all three host-login import callers (two routes and one settings
@@ -208,8 +224,45 @@ What remains engine-shaped is deliberately left alone:
   `scoped_model_catalog_probe`, …) — they are part of the published descriptor
   contract that the frontend and `runtime_api` read generically. Trimming the
   schema would be a frontend change for no behavioural gain.
-- Frontend engine word lists (`apps/frontend/lib/workers.ts`, the logo map) —
-  they are keyed lookups with a fallback; the data they index comes from the
-  descriptor API, which now publishes one engine.
+- Display-only engine name/logo maps (`apps/frontend/lib/workers.ts`,
+  `apps/frontend/components/EngineLogo.tsx`, `ENGINE_DISPLAY` maps, model-name
+  matching in `piModelRecommendations.ts`) — keyed lookups with a fallback. The
+  data they index comes from the descriptor API or from *model* names (which
+  users may point pi at), not from engine ids. Keeping them means historical
+  runs and foreign model names still render.
+- `agent_runtime/access.rs` — the access-mode table over `ProviderKind`. It is a
+  policy function over a value the descriptor table can no longer produce, and
+  pruning it would *increase* upward-merge cost on the exact file upstream edits
+  most for engine work. Documented dead code beats a permanent conflict.
+- `agent_runtime/version_check.rs`, `host_login.rs`,
+  `model_settings_api/draft_native_catalog.rs`, `capabilities.py` — per-engine
+  arms behind a match on the engine name. Each has a working `pi` arm; the rest
+  are unreachable.
+
+- `cmd/runtime-agent/kimi_usage.go` — a 70-line Go reader for one removed
+  engine's usage output. It activates only when the worker's `argv[0]` basename
+  is `kimi`, which no descriptor can now produce. Left in place because there is
+  no Go toolchain in this environment: a three-site deletion could not be
+  compiled, and an unverified edit to the worker binary is worse than a dead
+  file. Deleting it is a two-line change to `worker.go` plus the file itself
+  whenever a Go toolchain is at hand.
+- Canned demo fixtures (`apps/frontend/lib/ctfDemoRun.ts`) still narrate a
+  multi-engine swarm. They replay recorded events and start nothing; rewriting
+  the narrative would change a marketing demo, not behaviour.
 
 Unreachable code is acceptable; an inconsistent half-removal is not.
+
+### N3 — Passive history import (`provider_history_import.rs`) stays
+
+- **file** `crates/server/src/provider_history_import.rs`, `apps/frontend`'s
+  `ConversationImportModal`
+- **why** It parses Claude Code and Codex session *files* and writes the text
+  into Muteki's own thread store. No engine is run, no binary is resolved, no
+  credential is used — its own header says so. Deleting it would remove a
+  migration aid for users moving their old chats in, which is a product
+  regression unrelated to "which engines can run". It is listed here so the
+  decision is visible rather than accidental.
+- **what would change this** if the product should not contain any other
+  agent's data format at all, this module and its two routes are the whole
+  surface: delete the module, drop its router, and remove
+  `ConversationImportModal`.
