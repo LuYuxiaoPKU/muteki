@@ -6,7 +6,7 @@ through `pi-kernel/compat/probe.sh` against this build.
 
 | Pi version | Probe | Notes |
 |---|---|---|
-| 1.8.0 | **pass** | current pin; probe exit 0, and a real turn completed over both `-p` and `--mode rpc` against an OpenAI-compatible endpoint |
+| 1.8.0 | **pass** | current pin; probe exit 0, a real turn over both `-p` and `--mode rpc`, and a full control-plane turn through `pi.rpc` (`e2e.py`) |
 | 1.7.0 | **pass** | previous pin; `get_state` / `get_available_models` / `get_commands` shapes verified |
 
 ## How a row is produced

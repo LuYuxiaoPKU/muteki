@@ -51,6 +51,9 @@ pi-kernel/
 │   └── verify-single-engine.sh  assert the tree is still pi-only
 └── compat/
     ├── probe.py / probe.sh      Pi RPC conformance gate
+    ├── rpc_turn.py              one turn over `--mode rpc`
+    ├── smoke.sh                 one turn through the kernel pi directly
+    ├── e2e.py                   one turn through the whole server
     └── VERSIONS.md              version compatibility matrix
 ```
 
@@ -59,6 +62,8 @@ pi-kernel/
 ```bash
 pi-kernel/scripts/pi-sync.sh                 # provision pinned Pi into pi-home/
 pi-kernel/compat/probe.sh                    # is this Pi compatible with the adapter?
+pi-kernel/compat/smoke.sh                    # does the kernel pi complete a turn?
+pi-kernel/compat/e2e.py                      # does the server drive it end to end?
 pi-kernel/scripts/verify-single-engine.sh    # is this tree still pi-only?
 ```
 

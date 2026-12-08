@@ -62,7 +62,13 @@ undocumented divergence is the one thing that makes the next sync expensive.
 pi-kernel/scripts/replay-deletions.sh          # re-apply the pi-only deletions
 pi-kernel/scripts/verify-single-engine.sh      # is the tree still pi-only?
 RUSTC_WRAPPER= cargo test -p muteki-server --lib        # the whole suite
+pi-kernel/compat/e2e.py                        # does the server still drive pi?
 ```
+
+`e2e.py` is the slowest and the most conclusive of the four: it starts the
+server, registers the kernel runtime, opens a thread on `pi.rpc`, and waits for
+a model reply to come back through the adapter. It needs the local test endpoint
+(`pi-kernel/.env.local.json`) and a built server binary.
 
 `verify-single-engine.sh` and the `the_catalog_declares_exactly_one_engine`
 test are the two lights that must be green. `verify-single-engine.sh` checks
@@ -97,6 +103,8 @@ pi-kernel/scripts/pi-sync.sh 1.8.0
 
 # 2. The gate.
 pi-kernel/compat/probe.sh
+pi-kernel/compat/smoke.sh            # one turn, both `-p` and `--rpc`
+pi-kernel/compat/e2e.py              # the same turn through the server
 ```
 
 - **Exit 0** — the pinned surface is intact. Edit `version` and `resolved` in
