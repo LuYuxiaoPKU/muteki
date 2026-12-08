@@ -50,16 +50,19 @@ pi-kernel/
 ├── deletions.txt         every path this build deletes from upstream
 ├── MANIFEST.md           every change we make to upstream files
 ├── UPSTREAM.md           the two sync runbooks (muteki upstream, Pi upstream)
+├── RAG.md                feasibility: a built-in retrieval layer for the kernel agent
 ├── build/                build harness for the vendored source (our package.json)
 ├── pi-home/              built Pi (gitignored, created by pi-vendor.sh + pi-build.sh)
 ├── scripts/
 │   ├── pi-vendor.sh             materialise/verify vendor/upstream-pi at the pin
 │   ├── pi-build.sh              build that source into pi-home
 │   ├── pi-sync.sh               switch releases; registry/import fallbacks
+│   ├── rag-probe.mjs            measure a corpus→FTS5 index (see RAG.md)
 │   ├── replay-deletions.sh      re-apply deletions after an upstream merge
 │   └── verify-single-engine.sh  assert the tree is still pi-only
 └── compat/
     ├── probe.py / probe.sh      Pi RPC conformance gate
+    ├── rag-demo.ts              demo extension: an FTS5 knowledge tool (see RAG.md)
     ├── rpc_turn.py              one turn over `--mode rpc`
     ├── smoke.sh                 one turn through the kernel pi directly
     ├── e2e.py                   one turn through the whole server
