@@ -15,11 +15,11 @@ back after a merge.
 ### D1 — `descriptors.json` holds one descriptor
 
 - **file** `crates/server/src/agent_runtime/descriptors.json`
-- **kind** edit · ten of eleven descriptors removed, `pi` kept verbatim
+- **kind** edit · ten of the eleven descriptors removed, `pi` kept verbatim
 - **why** Every engine-facing surface in Muteki is generated from this table:
   the chat picker, the settings list, the setup wizard, the runtime API and the
-  credential catalog. Removing nine tenths of it here removes them everywhere at
-  once, with no per-surface code to maintain.
+  credential catalog. Removing them here removes them everywhere at once, with
+  no per-surface code to maintain.
 - **replay** `git checkout --theirs -- <file>` is wrong (it keeps upstream's
   eleven); instead re-filter:
   ```bash
@@ -47,7 +47,8 @@ back after a merge.
   descriptor — an inconsistent half-state.
 - **replay** Localized: the two functions are contiguous and the tests are at the
   end of the file. `git checkout --theirs` then re-apply is usually faster than
-  hand-merging; `pi-kernel/patches/` holds a copy if needed.
+  hand-merging; `git show <this-commit>:crates/server/src/agent_runtime/descriptors.rs`
+  is the copy to re-apply from.
 
 ### G1 — Tripwire test
 

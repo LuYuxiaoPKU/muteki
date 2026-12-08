@@ -1,5 +1,16 @@
 # muteki-pi：muteki 架构 + pi 单一内核
 
+> **状态（执行后补记）** 这是执行前的计划书，保留作决策记录。实际落地与本文的
+> 差异以 `MANIFEST.md` 为准，主要有三处：
+>
+> 1. **没有做 `patches/` + apply-patches.sh**：改成了 `deletions.txt` +
+>    `scripts/replay-deletions.sh`（记录删除）加 `MANIFEST.md`（记录改动），
+>    因为合并时真正需要机器重放的是删除，改动逐条看清单更快。
+> 2. **`vendor/upstream-tcode` 没有裁剪**（`MANIFEST.md` N1）：它是第三个上游，
+>    裁剪只换来编译期整洁，却留下永久合并成本。
+> 3. **pi 已从 1.7.0 升到 1.8.0**：走的是本文设计的门禁流程（`pi-sync.sh` →
+>    `probe.sh` → `smoke.sh` → `compat/e2e.py`），过程记在 `compat/VERSIONS.md`。
+
 > 目标仓库：`/home/luyx/muteki-pi`　源仓库：`/home/luyx/muteki/muteki`
 
 ## 0. 勘察结论（已验证，非推测）
