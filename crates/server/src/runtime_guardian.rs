@@ -38,6 +38,21 @@ fn identity(pid:u32)->std::io::Result<Option<Identity>> {
 #[cfg(not(any(target_os="linux",target_os="macos")))]
 fn identity(_:u32)->std::io::Result<Option<Identity>>{Err(std::io::Error::other("Native process supervision is unavailable on this OS"))}
 fn alive(expected:&Identity)->std::io::Result<bool>{Ok(identity(expected.pid)?.as_ref()==Some(expected))}
+/// Explain a stale owner instead of exiting cleanly. A guardian that vanishes with
+/// status 0 and no output leaves its caller reporting an empty Worker reply, which
+/// sends operators hunting for a model or CLI problem; name the cause and the fix.
+fn owner_failure(owner:&Identity)->anyhow::Error{
+    let detail=match identity(owner.pid){
+        Ok(Some(current))if current.executable!=owner.executable=>format!("its executable now reads {} (the binary was replaced while the server ran)",current.executable),
+        Ok(Some(_))=>"its start time, process group, or owner changed (the process id belongs to another process now)".to_owned(),
+        Ok(None)=>format!("process {} no longer exists",owner.pid),
+        Err(error)=>format!("its identity could not be read: {error}"),
+    };
+    anyhow::anyhow!("runtime guardian: server process identity changed ({detail}); restart Muteki")
+}
+/// Refuse to guard for a dead owner. This runs before any ledger entry or engine
+/// exists on the pre-spawn path, so a refusal records nothing.
+fn require_live_owner(owner:&Identity)->anyhow::Result<()>{if alive(owner)?{Ok(())}else{Err(owner_failure(owner))}}
 fn private_dir(path:&Path)->std::io::Result<()>{crate::private_files::ensure_dir_mode(path,0o700)}
 fn write(path:&Path,record:&Record)->std::io::Result<()>{
     use std::io::Write;let mut temp=tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
@@ -102,7 +117,9 @@ pub fn entry()->anyhow::Result<bool>{
         Some("--runtime-guardian")=>{
             let dir=PathBuf::from(args.get(2).ok_or_else(||anyhow::anyhow!("Missing ledger directory"))?);
             let owner:Identity=serde_json::from_str(&args.get(3).ok_or_else(||anyhow::anyhow!("Missing owner"))?.to_string_lossy())?;
-            if !alive(&owner)?{return Ok(true);}
+            // Refuse before the watchdog, the ledger entry, and the engine exist, so a
+            // stale owner leaves nothing behind.
+            require_live_owner(&owner)?;
             let leader=identity(std::process::id())?.ok_or_else(||anyhow::anyhow!("Guardian identity unavailable"))?;
             if leader.pgid!=leader.pid || leader.pgid==owner.pgid{anyhow::bail!("Guardian must lead its own process group");}
             let path=dir.join(format!("{}.json",uuid::Uuid::new_v4()));
@@ -113,7 +130,12 @@ pub fn entry()->anyhow::Result<bool>{
             let mut watchdog=Command::new(server_executable()?).arg("--runtime-watchdog").arg(&path).arg(serde_json::to_string(&owner)?).arg(serde_json::to_string(&leader)?).arg(digest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
             let deadline=Instant::now()+Duration::from_secs(5);
             while !path.is_file(){if watchdog.try_wait()?.is_some() || Instant::now()>deadline{anyhow::bail!("Process watchdog did not register its identity");}std::thread::sleep(Duration::from_millis(10));}
-            if !alive(&owner)?{return Ok(true);}
+            if !alive(&owner)?{
+                // The watchdog registered this run above; drop its ledger entry so a
+                // refused run leaves nothing behind, then fail loudly.
+                let _=std::fs::remove_file(&path);
+                return Err(owner_failure(&owner));
+            }
             // Join this session's cgroup before the engine exists, so every
             // tool descendant inherits it even if it changes process group.
             crate::process_scope::adopt_self();
@@ -201,3 +223,34 @@ pub fn set_frozen(root:&Path,leader:u32,frozen:bool)->std::io::Result<bool>{
 }
 #[cfg(not(unix))]
 pub fn set_frozen(_: &Path,_:u32,_:bool)->std::io::Result<bool>{Err(std::io::Error::other("Process freezing is unavailable on this platform"))}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn own_identity()->Identity{identity(std::process::id()).expect("read own identity").expect("own process is live")}
+    // A rebuild while the server runs changes its executable identity, so the
+    // owner recorded at configure() time no longer matches. Refuse loudly: an
+    // `Ok(true)` here is what made readiness report an empty Worker reply.
+    #[test]
+    fn stale_owner_identity_is_a_loud_error(){
+        let owner=own_identity();
+        let stale=Identity{executable:format!("{}.replaced",owner.executable),..owner};
+        let error=require_live_owner(&stale).expect_err("a stale owner identity must refuse the run");
+        let text=error.to_string();
+        assert!(text.starts_with("runtime guardian: server process identity changed"),"{text}");
+        assert!(text.contains("restart Muteki"),"{text}");
+    }
+    // A vanished owner (the server exited) is refused for the same reason, so a
+    // guardian never outlives the process whose ledger it protects.
+    #[test]
+    fn vanished_owner_process_is_a_loud_error(){
+        let owner=Identity{pid:u32::MAX,pgid:1,uid:0,birth:"0:0".into(),executable:"/nonexistent/muteki-server".into()};
+        let error=require_live_owner(&owner).expect_err("a missing owner must refuse the run");
+        #[cfg(target_os="linux")]
+        assert!(error.to_string().contains("no longer exists"),"{error}");
+        #[cfg(not(target_os="linux"))]
+        let _=error;
+    }
+    #[test]
+    fn live_owner_identity_is_accepted(){require_live_owner(&own_identity()).expect("the live server identity must still guard");}
+}
