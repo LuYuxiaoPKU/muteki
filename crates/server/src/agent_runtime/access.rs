@@ -113,33 +113,21 @@ fn permission(provider: ProviderKind) -> Option<Permission> {
 /// adapter that never asks cannot be held at `supervised`, whatever its
 /// permission option says.
 pub fn honored(provider: ProviderKind, approvals: bool) -> Vec<&'static str> {
-    let permission = permission(provider);
     let mut modes = Vec::new();
     if approvals {
         modes.push(SUPERVISED);
         modes.push(AUTO_ACCEPT_EDITS);
     }
-    match provider {
-        ProviderKind::Acp => {
-            modes.push(AUTO);
-            modes.push(FULL_ACCESS);
-        }
-        ProviderKind::Cursor => {
-            if !approvals {
-                modes.push(AUTO);
-            }
-            modes.push(FULL_ACCESS);
-        }
-        _ => {
-            if permission
-                .as_ref()
-                .is_some_and(|permission| permission.classifier.is_some())
-            {
-                modes.push(AUTO);
-            }
-            modes.push(FULL_ACCESS);
-        }
+    // `auto` needs a safety classifier, which only an engine's own permission
+    // control can supply. The kernel pi publishes none
+    // (`agent::permission_control(Pi) == None`), so `pi.rpc` offers three modes
+    // and `cli.pi`, which raises no approvals, one. The lookup stays keyed on
+    // the engine's published control rather than on its name: a Pi release that
+    // ships one lights `auto` up here without an edit.
+    if permission(provider).is_some_and(|permission| permission.classifier.is_some()) {
+        modes.push(AUTO);
     }
+    modes.push(FULL_ACCESS);
     modes
 }
 
@@ -161,11 +149,6 @@ pub fn plan(
     declared: &[String],
     mode: &str,
 ) -> Result<AccessPlan, RuntimeError> {
-    if matches!(adapter_id, "omp.rpc_v2" | "omp.rpc") {
-        return Err(RuntimeError::unsupported(
-            "omp.rpc_v2 does not honor Conversation access modes (omp.rpc.access_mode_not_honored); please use omp.acp",
-        ));
-    }
     let mode = if mode.trim().is_empty() {
         SUPERVISED
     } else {
@@ -273,52 +256,61 @@ mod tests {
     }
 
     #[test]
-    fn engines_with_a_classifier_offer_auto_and_others_do_not() {
-        assert!(honored(ProviderKind::ClaudeCode, true).contains(&AUTO));
-        assert!(honored(ProviderKind::Codex, true).contains(&AUTO));
-        assert!(honored(ProviderKind::Grok, true).contains(&AUTO));
-        assert!(honored(ProviderKind::Cursor, false).contains(&AUTO));
-        assert!(!honored(ProviderKind::OpenCode, true).contains(&AUTO));
-    }
-
-    #[test]
-    fn cursor_sdk_versus_cursor_acp_access_modes() {
-        assert_eq!(honored(ProviderKind::Cursor, false), vec![AUTO, FULL_ACCESS]);
-        assert_eq!(plan(ProviderKind::Cursor, "cursor.sdk", false, &declared(), SUPERVISED)
-            .unwrap_err().code, "capability.unsupported");
-        assert!(plan(ProviderKind::Cursor, "cursor.sdk", false, &declared(), AUTO).is_ok());
-        assert!(plan(ProviderKind::Cursor, "cursor.sdk", false, &declared(), FULL_ACCESS).is_ok());
-        let acp_declared = vec![SUPERVISED.to_owned(), AUTO_ACCEPT_EDITS.to_owned(), FULL_ACCESS.to_owned()];
+    fn the_kernel_engine_offers_what_it_can_express() {
+        // pi publishes no permission control, so the three modes that need no
+        // classifier are the ones `pi.rpc` honors — exactly what its descriptor
+        // declares. The CLI adapter raises no approvals, so only full access.
         assert_eq!(
-            offered(ProviderKind::Acp, true, &acp_declared),
+            honored(ProviderKind::Pi, true),
             vec![SUPERVISED, AUTO_ACCEPT_EDITS, FULL_ACCESS]
         );
-        let error = plan(ProviderKind::Acp, "cursor.acp", true, &acp_declared, AUTO).unwrap_err();
+        assert_eq!(honored(ProviderKind::Pi, false), vec![FULL_ACCESS]);
+        assert!(!honored(ProviderKind::Pi, true).contains(&AUTO));
+        let error = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), AUTO).unwrap_err();
         assert_eq!(error.code, "capability.unsupported");
     }
 
     #[test]
-    fn omp_rpc_v2_rejects_conversation_access_modes_with_hint() {
-        let error = plan(ProviderKind::Pi, "omp.rpc_v2", false, &[], SUPERVISED).unwrap_err();
+    fn a_declaration_narrows_what_the_engine_could_express() {
+        let narrowed = vec![SUPERVISED.to_owned(), AUTO_ACCEPT_EDITS.to_owned()];
+        assert_eq!(
+            offered(ProviderKind::Pi, true, &narrowed),
+            vec![SUPERVISED, AUTO_ACCEPT_EDITS]
+        );
+        let error = plan(ProviderKind::Pi, "pi.rpc", true, &narrowed, FULL_ACCESS).unwrap_err();
         assert_eq!(error.code, "capability.unsupported");
-        assert!(error.message.contains("omp.acp"));
+        assert_eq!(offered(ProviderKind::Pi, true, &[]), Vec::<&str>::new());
     }
 
     #[test]
-    fn supervised_starts_the_engine_asking_and_answers_nothing() {
-        let plan = plan(ProviderKind::ClaudeCode, "claude.sdk", true, &declared(), SUPERVISED).unwrap();
-        assert_eq!(plan.selections[0].id, "permissionMode");
-        assert_eq!(plan.selections[0].value, serde_json::json!("default"));
+    fn an_unknown_mode_is_rejected_before_a_session_starts() {
+        let error = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), "yolo").unwrap_err();
+        assert_eq!(error.code, "runtime.access_mode_invalid");
+    }
+
+    #[test]
+    fn supervised_asks_the_engine_for_nothing_and_answers_nothing() {
+        let plan = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), SUPERVISED).unwrap();
+        // pi has no permission option to set, so the mode is carried entirely by
+        // this server's answers.
+        assert!(plan.selections.is_empty());
         assert_eq!(
             decide(&plan, &ApprovalKind::FileRead { detail: String::new() }, &allow_once()),
+            None
+        );
+        assert_eq!(
+            decide(
+                &plan,
+                &ApprovalKind::ExecCommand { command: "ls".into(), cwd: None, reason: None },
+                &allow_once()
+            ),
             None
         );
     }
 
     #[test]
     fn auto_accept_edits_answers_edits_but_not_commands() {
-        let plan = plan(ProviderKind::Codex, "codex.app_server", true, &declared(), AUTO_ACCEPT_EDITS).unwrap();
-        assert_eq!(plan.selections[0].value, serde_json::json!("ask"));
+        let plan = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), AUTO_ACCEPT_EDITS).unwrap();
         assert!(decide(
             &plan,
             &ApprovalKind::FileChange { changes: Vec::new(), reason: None },
@@ -336,23 +328,8 @@ mod tests {
     }
 
     #[test]
-    fn auto_hands_the_decision_to_the_engine_classifier() {
-        let plan = plan(ProviderKind::Codex, "codex.app_server", true, &declared(), AUTO).unwrap();
-        assert_eq!(plan.selections[0].value, serde_json::json!("auto_review"));
-        assert_eq!(
-            decide(
-                &plan,
-                &ApprovalKind::ExecCommand { command: "curl x".into(), cwd: None, reason: None },
-                &allow_once()
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn full_access_prefers_a_session_grant_and_answers_every_kind() {
-        let plan = plan(ProviderKind::ClaudeCode, "claude.sdk", true, &declared(), FULL_ACCESS).unwrap();
-        assert_eq!(plan.selections[0].value, serde_json::json!("bypassPermissions"));
+        let plan = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), FULL_ACCESS).unwrap();
         let options = vec![
             ApprovalOption { id: "once".into(), label: "Once".into(), kind: ApprovalOptionKind::AllowOnce },
             ApprovalOption { id: "always".into(), label: "Always".into(), kind: ApprovalOptionKind::AllowAlways },
@@ -365,11 +342,35 @@ mod tests {
             ),
             Some(ApprovalDecision::Option("always".into()))
         );
+        for kind in [
+            ApprovalKind::FileRead { detail: String::new() },
+            ApprovalKind::FileChange { changes: Vec::new(), reason: None },
+            ApprovalKind::ToolUse { name: "read".into(), input: serde_json::Value::Null, detail: String::new() },
+        ] {
+            assert!(decide(&plan, &kind, &options).is_some(), "{kind:?} unanswered");
+        }
+    }
+
+    #[test]
+    fn a_control_gateway_is_answered_even_where_edits_are_answered() {
+        let plan = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), AUTO_ACCEPT_EDITS).unwrap();
+        let gateway = ApprovalKind::ToolUse {
+            name: "mcp__muteki-browser__navigate".into(),
+            input: serde_json::Value::Null,
+            detail: String::new(),
+        };
+        assert!(decide(&plan, &gateway, &allow_once()).is_some());
+        let other = ApprovalKind::ToolUse {
+            name: "mcp__someone_else__run".into(),
+            input: serde_json::Value::Null,
+            detail: String::new(),
+        };
+        assert_eq!(decide(&plan, &other, &allow_once()), None);
     }
 
     #[test]
     fn an_approval_with_no_allow_option_still_reaches_the_user() {
-        let plan = plan(ProviderKind::ClaudeCode, "claude.sdk", true, &declared(), FULL_ACCESS).unwrap();
+        let plan = plan(ProviderKind::Pi, "pi.rpc", true, &declared(), FULL_ACCESS).unwrap();
         let deny_only = vec![ApprovalOption {
             id: "no".into(),
             label: "Deny".into(),
@@ -379,22 +380,5 @@ mod tests {
             decide(&plan, &ApprovalKind::FileRead { detail: String::new() }, &deny_only),
             None
         );
-    }
-
-    #[test]
-    fn a_declaration_narrows_what_the_engine_could_express() {
-        let declared = vec![SUPERVISED.to_owned(), AUTO_ACCEPT_EDITS.to_owned(), FULL_ACCESS.to_owned()];
-        assert_eq!(
-            offered(ProviderKind::Acp, true, &declared),
-            vec![SUPERVISED, AUTO_ACCEPT_EDITS, FULL_ACCESS]
-        );
-        let error = plan(ProviderKind::Acp, "omp.acp", true, &declared, AUTO).unwrap_err();
-        assert_eq!(error.code, "capability.unsupported");
-    }
-
-    #[test]
-    fn an_unknown_mode_is_rejected_before_a_session_starts() {
-        let error = plan(ProviderKind::Codex, "codex.app_server", true, &declared(), "yolo").unwrap_err();
-        assert_eq!(error.code, "runtime.access_mode_invalid");
     }
 }

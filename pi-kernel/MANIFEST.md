@@ -179,15 +179,27 @@ and why nothing in a pi-only build can reach it.
 
   | file | what collapsed |
   |---|---|
-  | `agent_runtime/catalog.rs` | one catalog reader per engine → `agent::list_models(Pi)`; every named parser now answers `unsupported` |
+  | `agent_runtime/catalog.rs` | one catalog reader per engine → `agent::list_models(Pi)`; the CLI-parser hooks (`parse_cli_output`, `catalog_stdin`) deleted once nothing called them |
   | `agent_runtime/pool.rs` | transport match to `Provider`; `provider_of` returns the single provider; `acp_agent_id` always `None` |
   | `agent_runtime/version_policy.rs` | `BASELINE_SPECS` → pi only (`baseline_version()` indexes by engine and would panic otherwise) |
-  | `agent_runtime/host_login.rs` | dropped the Cursor-SDK auth-file read |
+  | `agent_runtime/access.rs` | the access-mode table over `ProviderKind`: the `Acp`/`Cursor` arms and the `omp.rpc_v2` adapter refusal are gone, so `honored()` is the approvals rule plus the engine's own published classifier (pi publishes none) |
+  | `agent_runtime/version_check.rs` | npm source → `@earendil-works/pi-coding-agent` only; the Cursor date-version regexes, the `omp`/`grok` `update --check` probes, the Kimi release URL, the OpenCode major pin and `compare_for_engine` deleted with `installed_version`'s engine parameter |
+  | `agent_runtime/host_login.rs` | detection → pi only; the keychain/token readers for claude/cursor/agy/devin, `container_tokens` and `login_root`'s other arms deleted |
+  | `agent_runtime/credentials.rs` | the account projection is `pi_account_env`; the claude/codex/cursor/grok/opencode/droid/kimi env producers (`omp_account_env`, `account_profile`, `not_wired`) deleted |
   | `host_import.rs` | per-engine import plans → one typed refusal (pi needs no host login) |
   | `native_operations.rs` | operation table → pi only; the OpenCode manual-compaction branch removed |
   | `composer.rs` | project skill roots → pi + `.agents/skills` |
   | `runtime_guardian.rs` | removed `owns_tcp_listener` / `verified_member` (only the AGY driver used them) |
-  | `runs/container_exec.rs`, `docker/*/engines.json`, `docker/*/minimum_versions.json`, `docker/worker/Dockerfile` | engine lists → pi only; the npm `--allow-scripts` allowlist keeps only the packages still installed |
+  | `runs/container_exec.rs` | credential projection is the pi account branch; the system-login branch keeps only `PI_CODING_AGENT_DIR`; the `else` branch keeps only `OPENAI_API_KEY`/`OPENAI_BASE_URL`; ~300 lines of per-engine `build_engine_invocation` argv, the `.claude.json` onboarding preseed, `run_container_codex_bundled_catalog`, `run_container_cli_catalog` and `container_catalog_stdout` deleted; `project_provider_urls` now reads only `.pi/agent/models.json` |
+  | `runs/readiness.rs` | the Kimi argv branch deleted; the probe always builds the descriptor's CLI argv |
+  | `native_credentials.rs` | `refresh_container` answers 501 for anything but pi, so its claude/codex catalog branches and the `claude`/`codex` discovery sources are gone; `container_binary` is `pi` |
+  | `compat.rs` | `supports_keyless_custom_endpoint` → `""`, `api`, `pi` |
+  | `capability_gateway.rs` | the OMP composite-schema description branch removed; `format_catalog_tool` no longer takes an engine; the `droid` result-decoration flag dropped |
+  | `chat_computer.rs` | `decorate_droid_result`, `delivery_size` and `DROID_DELIVERY_BYTES` deleted with the flag that gated them |
+  | `model_settings_api.rs`, `model_settings_api/draft_native_catalog.rs` | the codex/cursor scope refusal, the Claude reference-catalog draft and `refresh_cli`/`local_cli`/`container_cli` deleted; an unsaved draft is always the pi probe |
+  | `runner.rs` | the `/v1/catalog/codex-bundled` route deleted with the function it called |
+  | `cmd/runtime-agent/` | `kimi_usage.go` deleted and its two call sites in `worker.go` removed (verified with `go build ./...` and `go test ./...`) |
+  | `docker/*/engines.json`, `docker/*/minimum_versions.json`, `docker/worker/Dockerfile` | engine lists → pi only; the npm `--allow-scripts` allowlist keeps only the packages still installed |
   | `apps/frontend/components/AgentExtensionsSettings.tsx` | extension compatibility engine picker → pi only, default engine `pi` |
   | `apps/frontend/components/worker-settings/AgentVersionSupportSection.tsx` | placeholder version rows → pi only |
   | `apps/frontend/components/UsageDashboard.tsx`, `apps/frontend/lib/providerUsage.ts` | usage engine list and "no usage limit" list → pi only |
@@ -197,6 +209,11 @@ and why nothing in a pi-only build can reach it.
   entry for all three host-login import callers (two routes and one settings
   command). Refusing there means a stale frontend or a merged-back route cannot
   re-enter a removed engine's import path.
+- **the line that decides** a `match` over a value the descriptor table can only
+  produce as `pi` is a removed engine's code and goes. A lookup keyed on a value
+  that arrives from *stored data* — a run row, a credential row, a recorded
+  catalog — stays, because the data outlives the engine that wrote it
+  (see N2).
 
 ---
 
@@ -215,43 +232,40 @@ and why nothing in a pi-only build can reach it.
 - **consequence** `agent::pi` still ships next to `agent::claude` etc. Nothing
   can select the others: no descriptor, no adapter id, no binary resolution.
 
-### N2 — Per-engine dead code that stays
+### N2 — Engine names that stay, and why
 
 Everything reachable was either deleted (X1–X3) or collapsed to the pi arm (X4).
-What remains engine-shaped is deliberately left alone:
+What is still shaped by another engine's name falls into four groups. Each is a
+lookup over data that outlives the engine, not a branch over a value this build
+can still produce.
 
-- `vendor/upstream-tcode` (see N1) — a third upstream, not ours to reshape.
-- `descriptors.json` fields the pi adapter does not use (`legacy_aliases`,
-  `scoped_model_catalog_probe`, …) — they are part of the published descriptor
-  contract that the frontend and `runtime_api` read generically. Trimming the
-  schema would be a frontend change for no behavioural gain.
-- Display-only engine name/logo maps (`apps/frontend/lib/workers.ts`,
-  `apps/frontend/components/EngineLogo.tsx`, `ENGINE_DISPLAY` maps, model-name
-  matching in `piModelRecommendations.ts`) — keyed lookups with a fallback. The
-  data they index comes from the descriptor API or from *model* names (which
-  users may point pi at), not from engine ids. Keeping them means historical
-  runs and foreign model names still render.
-- `agent_runtime/access.rs` — the access-mode table over `ProviderKind`. It is a
-  policy function over a value the descriptor table can no longer produce, and
-  pruning it would *increase* upward-merge cost on the exact file upstream edits
-  most for engine work. Documented dead code beats a permanent conflict.
-- `agent_runtime/version_check.rs`, `host_login.rs`,
-  `model_settings_api/draft_native_catalog.rs`, `capabilities.py` — per-engine
-  arms behind a match on the engine name. Each has a working `pi` arm; the rest
-  are unreachable.
+- **Stored data.** `usage_history.rs` and `pricing_read.rs` price and total rows
+  a previous build wrote; `runs/usage.rs` prunes them. `native_credentials.rs`'s
+  `row["engine"] == "grok"` asks a *recorded* catalog if it predates the current
+  metadata version. `runtime_api.rs`'s legacy adapter aliases (`claude_code`,
+  `oh_my_pi`, `kimi-code`, …) read runtime rows saved by an older build.
+  `compat.rs`'s `codex_auth_json` field and `model_settings_api`'s guard on it
+  do the same for credential rows. Deleting these would not remove an engine;
+  it would corrupt or hide a user's existing history.
+- **Package and model names.** `plugins/inspect.rs` maps the npm package
+  `@oh-my-pi/pi-coding-agent` to `omp` when inspecting an installed extension,
+  and `piModelRecommendations.ts` matches *model* ids users may point pi at.
+  Neither is an engine id this build dispatches to.
+- **Display.** Engine name and logo maps (`lib/workers.ts`, `EngineLogo.tsx`,
+  `ENGINE_DISPLAY`) are keyed lookups with a fallback, so a historical run still
+  renders its engine name. The canned demo in `lib/ctfDemoRun.ts` narrates a
+  multi-engine swarm; it replays recorded events and starts nothing.
+- **Provisioning.** `cmd/runtime-agent/worker.go` pre-creates `~/.codex` and
+  `~/.claude` alongside `~/.local` in the worker home. `mkdir -p` costs nothing
+  and guards an engine that is no longer there.
 
-- `cmd/runtime-agent/kimi_usage.go` — a 70-line Go reader for one removed
-  engine's usage output. It activates only when the worker's `argv[0]` basename
-  is `kimi`, which no descriptor can now produce. Left in place because there is
-  no Go toolchain in this environment: a three-site deletion could not be
-  compiled, and an unverified edit to the worker binary is worse than a dead
-  file. Deleting it is a two-line change to `worker.go` plus the file itself
-  whenever a Go toolchain is at hand.
-- Canned demo fixtures (`apps/frontend/lib/ctfDemoRun.ts`) still narrate a
-  multi-engine swarm. They replay recorded events and start nothing; rewriting
-  the narrative would change a marketing demo, not behaviour.
+`vendor/upstream-tcode` is the one large non-change (N1): a third upstream whose
+`ProviderKind` we do not own. `provider_history_import.rs` is the other (N3): it
+imports old session *files*, running nothing.
 
-Unreachable code is acceptable; an inconsistent half-removal is not.
+Unreachable code that a merge can collide with is not free; the rule is that it
+has to earn its place. Data-compatibility and display code does. A branch over an
+engine id this build cannot produce does not.
 
 ### N3 — Passive history import (`provider_history_import.rs`) stays
 

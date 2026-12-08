@@ -14,15 +14,11 @@ use std::{
 
 /// Release metadata changes slowly; one lookup per install per five minutes.
 const TTL: Duration = Duration::from_secs(300);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// The registry an engine's releases are published to. The kernel engine is the
+/// only one this build installs from npm.
 fn npm_package(engine: &str) -> Option<&'static str> {
-    match engine {
-        "claude" => Some("@anthropic-ai/claude-code"),
-        "codex" => Some("@openai/codex"),
-        "pi" => Some("@earendil-works/pi-coding-agent"),
-        _ => None,
-    }
+    (engine == "pi").then_some("@earendil-works/pi-coding-agent")
 }
 
 fn version_pattern() -> &'static regex::Regex {
@@ -32,40 +28,12 @@ fn version_pattern() -> &'static regex::Regex {
     })
 }
 
-fn cursor_pattern() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)\b\d{4}\.\d{2}\.\d{2}-[0-9a-z]+\b").unwrap())
-}
-
-fn cursor_policy_pattern() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)^v?(\d{4})\.(\d{2})\.(\d{2})(?:-([0-9a-z]+))?$").unwrap())
-}
-
-fn parse_cursor_date(value: &str) -> Option<(u64, u64, u64)> {
-    let caps = cursor_policy_pattern().captures(value.trim())?;
-    let year: u64 = caps.get(1)?.as_str().parse().ok()?;
-    let month: u64 = caps.get(2)?.as_str().parse().ok()?;
-    let day: u64 = caps.get(3)?.as_str().parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    Some((year, month, day))
-}
-
 /// The comparable version inside raw `--version` output.
-pub fn installed_version(engine: &str, raw: &str) -> String {
-    let text = raw.trim();
-    if engine == "cursor" {
-        if let Some(m) = cursor_pattern().find(text) {
-            return m.as_str().to_owned();
-        }
-        if parse_cursor_date(text).is_some() {
-            return text.trim_start_matches(['v', 'V']).to_owned();
-        }
-        return String::new();
-    }
-    version_pattern().find(text).map(|m| m.as_str().to_owned()).unwrap_or_default()
+pub fn installed_version(raw: &str) -> String {
+    version_pattern()
+        .find(raw.trim())
+        .map(|m| m.as_str().to_owned())
+        .unwrap_or_default()
 }
 
 type Parsed = (Vec<u64>, Option<(u8, u64)>);
@@ -118,24 +86,6 @@ pub fn compare(installed: &str, latest: &str) -> Option<i8> {
     })
 }
 
-/// Engine-aware version comparison (`-1`/`0`/`1`), supporting `YYYY.MM.DD[-sha]`
-/// release identifiers for `cursor` in addition to standard semver.
-pub fn compare_for_engine(engine: &str, installed: &str, target: &str) -> Option<i8> {
-    if let Some(ordering) = compare(installed, target) {
-        return Some(ordering);
-    }
-    if engine == "cursor" {
-        let left = parse_cursor_date(installed)?;
-        let right = parse_cursor_date(target)?;
-        return Some(match left.cmp(&right) {
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-            std::cmp::Ordering::Greater => 1,
-        });
-    }
-    None
-}
-
 #[derive(Debug)]
 struct Failure {
     code: &'static str,
@@ -180,110 +130,27 @@ async fn http_text(url: &str) -> Result<String, Failure> {
     http_text_with_accept(url, "application/json, text/plain;q=0.9, */*;q=0.8").await
 }
 
-fn npm_url(package: &str, latest: bool) -> String {
-    let encoded = package.replace('/', "%2F");
-    if latest {
-        format!("https://registry.npmjs.org/{encoded}/latest")
-    } else {
-        format!("https://registry.npmjs.org/{encoded}")
-    }
+/// The registry document for a package's newest release.
+fn npm_url(package: &str) -> String {
+    format!("https://registry.npmjs.org/{}/latest", package.replace('/', "%2F"))
 }
 
-async fn npm_latest(package: &str, major: Option<u64>) -> Result<String, Failure> {
-    let payload: Value = serde_json::from_str(&http_text(&npm_url(package, true)).await?)
+async fn npm_latest(package: &str) -> Result<String, Failure> {
+    let payload: Value = serde_json::from_str(&http_text(&npm_url(package)).await?)
         .map_err(|e| metadata_invalid(e.to_string()))?;
-    let latest = payload["version"].as_str().unwrap_or("").trim().to_owned();
-    let Some(major) = major else {
-        return Ok(latest);
-    };
-    if latest.split('.').next() == Some(major.to_string().as_str()) {
-        return Ok(latest);
-    }
-    let metadata: Value = serde_json::from_str(
-        &http_text_with_accept(&npm_url(package, false), "application/vnd.npm.install-v1+json").await?,
-    )
-    .map_err(|e| metadata_invalid(e.to_string()))?;
-    metadata["versions"]
-        .as_object()
-        .into_iter()
-        .flat_map(|versions| versions.keys())
-        .filter_map(|value| {
-            let parts: Vec<u64> = value.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-            (parts.len() == 3 && parts[0] == major).then(|| (parts, value.clone()))
-        })
-        .max()
-        .map(|(_, value)| value)
-        .ok_or_else(|| metadata_invalid(format!("No stable {package} release for installed major {major}")))
+    Ok(payload["version"].as_str().unwrap_or("").trim().to_owned())
 }
 
-async fn check_only(binary: &Path, args: &[&str]) -> Result<String, Failure> {
-    let mut cmd = crate::host_process::binary_command(binary)
-        .map_err(|error| Failure { code: "version_check.command_failed", message: error.message })?;
-    let child = cmd
-        .args(args)
-        .env("NO_COLOR", "1")
-        .env("TERM", "dumb")
-        .env("CI", "1")
-        .env("OMP_SKIP_SETUP", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(COMMAND_TIMEOUT, child)
-        .await
-        .map_err(|_| Failure { code: "version_check.command_timeout", message: format!("{} timed out", args.join(" ")) })?
-        .map_err(|e| Failure { code: "version_check.command_failed", message: e.to_string() })?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if !output.status.success() {
-        return Err(Failure {
-            code: "version_check.command_failed",
-            message: format!("{} exited with {}: {}", args.join(" "), output.status, if stderr.is_empty() { &stdout } else { &stderr }),
-        });
-    }
-    Ok(if stdout.is_empty() { stderr } else { stdout })
-}
-
-fn capture(pattern: &str, text: &str) -> Option<String> {
-    regex::Regex::new(pattern).ok()?.captures(text).map(|c| c[1].to_owned())
-}
-
-async fn latest_for(engine: &str, binary: &Path, installed: &str) -> Result<(String, String), Failure> {
-    if engine == "opencode" {
-        let major = installed.split('.').next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(2).max(2);
-        let package = "@opencode/cli";
-        return Ok((npm_latest(package, Some(major)).await?, format!("npm:{package}")));
-    }
-    if let Some(package) = npm_package(engine) {
-        return Ok((npm_latest(package, None).await?, format!("npm:{package}")));
-    }
-    match engine {
-        "omp" => {
-            let output = check_only(binary, &["update", "--check"]).await?;
-            let found = capture(r"(?i)New version available:\s*v?(\S+)", &output)
-                .or_else(|| capture(r"(?i)Current version:\s*v?(\S+)", &output))
-                .unwrap_or_default();
-            Ok((found, "omp:check".into()))
-        }
-        "grok" => {
-            let output = check_only(binary, &["update", "--check", "--json"]).await?;
-            let payload: Value = serde_json::from_str(&output).map_err(|e| metadata_invalid(e.to_string()))?;
-            Ok((payload["latestVersion"].as_str().unwrap_or("").trim().to_owned(), "grok:check".into()))
-        }
-        "kimi" => Ok((http_text("https://code.kimi.ai/kimi-code/latest").await?.trim().to_owned(), "kimi:release".into())),
-        "cursor" => {
-            let script = http_text("https://cursor.com/install").await?;
-            let found = capture(r#"(?i)https://downloads\.cursor\.com/lab/([^/"'\s]+)/"#, &script).unwrap_or_default();
-            Ok((found, "cursor:installer-metadata".into()))
-        }
-        _ => Err(metadata_invalid(format!("没有 {engine} 的版本元数据来源"))),
-    }
+/// Where a release is published. `pi` is the only engine this build can reach,
+/// and it is registered on npm; there is no other source to ask.
+async fn latest_for(_engine: &str) -> Result<(String, String), Failure> {
+    let package = npm_package("pi").ok_or_else(|| metadata_invalid("没有 pi 的版本元数据来源"))?;
+    Ok((npm_latest(package).await?, format!("npm:{package}")))
 }
 
 /// One read-only version check; every failure becomes `unknown`.
 pub async fn check(engine: &str, binary: &Path, runtime_version: &str) -> Value {
-    let installed = installed_version(engine, runtime_version);
+    let installed = installed_version(runtime_version);
     let mut result = json!({
         "installed_version": installed, "latest_version": "", "status": "unknown",
         "update_available": false, "checked_at": chrono::Utc::now().to_rfc3339(),
@@ -297,9 +164,9 @@ pub async fn check(engine: &str, binary: &Path, runtime_version: &str) -> Value 
         result["detail"] = json!("尚未找到本机 CLI");
         return result;
     }
-    match latest_for(engine, binary, &installed).await {
+    match latest_for(engine).await {
         Ok((raw, source)) => {
-            let latest = installed_version(engine, &raw);
+            let latest = installed_version(&raw);
             if latest.is_empty() {
                 result["error"] = json!("发布元数据中没有可识别的版本号");
                 result["error_code"] = json!("version_check.metadata_invalid");
@@ -334,9 +201,9 @@ pub fn lookups_disabled(store: &crate::store::Store) -> Result<bool, String> {
 }
 
 /// The check result while lookups are off: the installed version is still read, nothing is requested.
-pub fn disabled(engine: &str, runtime_version: &str) -> Value {
+pub fn disabled(_engine: &str, runtime_version: &str) -> Value {
     json!({
-        "installed_version": installed_version(engine, runtime_version), "latest_version": "", "status": "disabled",
+        "installed_version": installed_version(runtime_version), "latest_version": "", "status": "disabled",
         "update_available": false, "checked_at": chrono::Utc::now().to_rfc3339(),
         "source": "", "detail": "已在设置中关闭更新检查", "stale": false,
     })
@@ -392,10 +259,10 @@ mod tests {
 
     #[test]
     fn installed_versions_are_extracted_from_raw_output() {
-        assert_eq!(installed_version("codex", "codex-cli 0.46.0"), "0.46.0");
-        assert_eq!(installed_version("claude", "2.0.14 (Claude Code)"), "2.0.14");
-        assert_eq!(installed_version("cursor", "2025.09.18-7ae6800"), "2025.09.18-7ae6800");
-        assert_eq!(installed_version("pi", "no version"), "");
+        assert_eq!(installed_version("pi 1.8.0"), "1.8.0");
+        assert_eq!(installed_version("@earendil-works/pi-coding-agent 1.8.0"), "1.8.0");
+        assert_eq!(installed_version("pi 1.9.0-beta.2"), "1.9.0-beta.2");
+        assert_eq!(installed_version("no version"), "");
     }
 
     #[test]
@@ -409,7 +276,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_install_is_reported_without_a_network_lookup() {
-        let result = check("codex", Path::new("/bin/codex"), "").await;
+        let result = check("pi", Path::new("/bin/pi"), "").await;
         assert_eq!(result["status"], "unknown");
         assert_eq!(result["detail"], "尚未取得已安装版本");
     }

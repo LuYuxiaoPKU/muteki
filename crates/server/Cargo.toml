@@ -64,7 +64,6 @@ async-channel = "2"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 serde_yaml = "0.9"
-jsonc-parser = { version = "0.34", features = ["serde"] }
 unicode-normalization = "0.1"
 unicode-casefold = "0.2"
 httparse = "1.10"

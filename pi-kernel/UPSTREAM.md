@@ -47,10 +47,11 @@ modify/delete conflict on a removed path is resolved by the script, not by hand.
 | `pi-kernel/*` | new files only, no upstream counterpart | `MANIFEST.md` K2 |
 
 **Tier 3 — "collapse to the pi arm" edits.** Upstream files that carry one code
-path per engine. Each edit keeps the `pi` arm and replaces the rest with a
-default or a typed refusal, so the diff per file is a handful of lines rather
-than a rewrite. They are enumerated in `MANIFEST.md` X4; the list is short
-because the per-engine *drivers* were deleted (tier 1) rather than edited.
+path per engine. Each edit keeps the `pi` arm and deletes the rest, so the diff
+per file is a few contiguous blocks rather than a rewrite. They are enumerated in
+`MANIFEST.md` X4 — sixteen server files plus the Go worker — with the rule that
+decides each one: a `match` over a value the descriptor table can only produce as
+`pi` goes, a lookup keyed on stored data stays (X4, N2).
 
 `MANIFEST.md` is the authority for all three tiers. If a merge lands a
 divergence that is not recorded there, record it in the same commit — an
@@ -62,8 +63,14 @@ undocumented divergence is the one thing that makes the next sync expensive.
 pi-kernel/scripts/replay-deletions.sh          # re-apply the pi-only deletions
 pi-kernel/scripts/verify-single-engine.sh      # is the tree still pi-only?
 RUSTC_WRAPPER= cargo test -p muteki-server --lib        # the whole suite
+pi-kernel/compat/probe.sh                      # does Pi still speak the wire contract?
 pi-kernel/compat/e2e.py                        # does the server still drive pi?
+(cd cmd/runtime-agent && go build ./... && go test ./...)  # the worker binary
 ```
+
+The Go line matters because `cmd/runtime-agent` is the one non-Rust component we
+edit (X4: the kimi usage reader is gone); it is stdlib-only, so it builds
+offline once a toolchain at the `go.mod` version is on `PATH`.
 
 `e2e.py` is the slowest and the most conclusive of the four: it starts the
 server, registers the kernel runtime, opens a thread on `pi.rpc`, and waits for
@@ -73,8 +80,8 @@ a model reply to come back through the adapter. It needs the local test endpoint
 `verify-single-engine.sh` and the `the_catalog_declares_exactly_one_engine`
 test are the two lights that must be green. `verify-single-engine.sh` checks
 invariants rather than file names — one engine, the `pi.rpc`/`cli.pi` adapter
-pair, every deleted path still absent, kernel resolution present — so
-intentional dead code (see `MANIFEST.md` N2) does not trip it.
+pair, every deleted path still absent, kernel resolution present — so the
+stored-data engine names that stay (see `MANIFEST.md` N2) do not trip it.
 
 If the merge reintroduced an engine: `replay-deletions.sh`, then
 `git checkout --theirs` of `descriptors.json` and `descriptors.rs`, then the

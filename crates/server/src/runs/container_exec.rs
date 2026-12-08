@@ -1686,14 +1686,7 @@ fn rewrite_provider_urls(value: &mut Value, rewrite: &impl Fn(&str) -> String) -
             for (key, value) in fields {
                 if matches!(
                     key.as_str(),
-                    "base_url"
-                        | "baseUrl"
-                        | "baseURL"
-                        | "ANTHROPIC_BASE_URL"
-                        | "OPENAI_BASE_URL"
-                        | "GROK_MODELS_BASE_URL"
-                        | "KIMI_MODEL_BASE_URL"
-                        | "CURSOR_ENDPOINT"
+                    "base_url" | "baseUrl" | "baseURL" | "OPENAI_BASE_URL"
                 ) {
                     if let Some(url) = value.as_str() {
                         let mapped = rewrite(url);
@@ -1715,76 +1708,29 @@ fn rewrite_provider_urls(value: &mut Value, rewrite: &impl Fn(&str) -> String) -
     }
 }
 
+/// Rewrite provider URLs inside the projected agent configuration so a bridge
+/// container reaches the endpoint through `host.docker.internal`. `pi` reads its
+/// provider table from `~/.pi/agent/models.json`; that is the only configuration
+/// this build projects.
 fn project_provider_urls(
     root: &Path,
     home: &Path,
-    env: &mut HashMap<String, String>,
+    _env: &mut HashMap<String, String>,
     rewrite: &impl Fn(&str) -> String,
 ) -> Result<(), RuntimeError> {
     let invalid = |error: String| RuntimeError::new("credential.provider_config_invalid", error);
-    if let Some(raw) = env
-        .get_mut("OPENCODE_CONFIG_CONTENT")
-        .filter(|value| !value.is_empty())
-    {
-        let mut config: Value = serde_json::from_str(raw)
-            .map_err(|_| invalid("invalid OPENCODE_CONFIG_CONTENT".into()))?;
-        if rewrite_provider_urls(&mut config, rewrite) {
-            *raw = config.to_string();
-        }
-    }
-    for (relative, format) in [
-        (".codex/config.toml", "toml"),
-        (".kimi-code/config.toml", "toml"),
-        (".grok/config.toml", "toml"),
-        (".omp/agent/models.yml", "yaml"),
-        (".pi/agent/models.json", "json"),
-        (".claude/settings.json", "json"),
-        (".config/opencode/opencode.json", "jsonc"),
-        (".config/opencode/opencode.jsonc", "jsonc"),
-        (".config/opencode/selected.jsonc", "jsonc"),
-    ] {
-        let path = home.join(relative);
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(invalid(format!("cannot read {relative}: {error}"))),
-        };
-        let mut value: Value = match format {
-            "toml" => toml::from_str::<toml::Value>(&raw)
-                .ok()
-                .and_then(|value| serde_json::to_value(value).ok()),
-            "yaml" => serde_yaml::from_str(&raw).ok(),
-            "jsonc" => jsonc_parser::parse_to_serde_value(
-                &raw,
-                &jsonc_parser::ParseOptions {
-                    allow_comments: true,
-                    allow_trailing_commas: true,
-                    allow_loose_object_property_names: false,
-                    allow_missing_commas: false,
-                    allow_single_quoted_strings: false,
-                    allow_hexadecimal_numbers: false,
-                    allow_unary_plus_numbers: false,
-                    allow_bare_decimal_point_numbers: false,
-                    allow_non_finite_numbers: false,
-                    allow_extended_string_escapes: false,
-                },
-            )
-            .ok(),
-            _ => serde_json::from_str(&raw).ok(),
-        }
-        .ok_or_else(|| invalid(format!("invalid projected {relative}")))?;
-        if rewrite_provider_urls(&mut value, rewrite) {
-            let bytes = match format {
-                "toml" => serde_json::from_value::<toml::Value>(value)
-                    .ok()
-                    .and_then(|value| toml::to_string(&value).ok()),
-                "yaml" => serde_yaml::to_string(&value).ok(),
-                _ => Some(value.to_string()),
-            }
-            .ok_or_else(|| invalid(format!("cannot serialize projected {relative}")))?;
-            write_private_file(root, &path, bytes.as_bytes())
-                .map_err(|error| RuntimeError::new("runtime.io_error", error))?;
-        }
+    let relative = ".pi/agent/models.json";
+    let path = home.join(relative);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(invalid(format!("cannot read {relative}: {error}"))),
+    };
+    let mut value: Value =
+        serde_json::from_str(&raw).map_err(|_| invalid(format!("invalid projected {relative}")))?;
+    if rewrite_provider_urls(&mut value, rewrite) {
+        write_private_file(root, &path, value.to_string().as_bytes())
+            .map_err(|error| RuntimeError::new("runtime.io_error", error))?;
     }
     Ok(())
 }
@@ -2979,17 +2925,6 @@ pub async fn prepare_container_worker_env(
         .to_container_path(&host_home)
         .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
 
-    // Pre-seed Claude onboarding bypass so container runs never block on first-run wizard.
-    let claude_json = host_home.join(".claude.json");
-    if !claude_json.exists() {
-        write_private_file(
-            &state_dir,
-            &claude_json,
-            br#"{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true}"#,
-        )
-        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-    }
-
     let mut env_map: HashMap<String, String> = HashMap::new();
     env_map.insert("HOME".to_owned(), container_home.clone());
     env_map.insert(
@@ -3129,25 +3064,12 @@ pub async fn prepare_container_worker_env(
                     })?;
                     env_map.insert(target.into(), bytes.trim().into());
                 }
-            } else if !matches!(
-                key,
-                "CODEX_HOME"
-                    | "KIMI_CODE_HOME"
-                    | "GROK_HOME"
-                    | "PI_CODING_AGENT_DIR"
-                    | "OPENCODE_CONFIG"
-                    | "OPENCODE_CONFIG_DIR"
-            ) {
+            } else if key != "PI_CODING_AGENT_DIR" {
+                // The host's own pi login cannot be mounted here; the worker gets
+                // a projected agent directory instead (see the `pi` arm below).
                 env_map.insert(
                     key.into(),
-                    if matches!(
-                        key,
-                        "OPENAI_BASE_URL"
-                            | "ANTHROPIC_BASE_URL"
-                            | "CURSOR_ENDPOINT"
-                            | "GROK_MODELS_BASE_URL"
-                            | "KIMI_MODEL_BASE_URL"
-                    ) {
+                    if key == "OPENAI_BASE_URL" {
                         rewrite_localhost_url(&value)
                     } else {
                         value
@@ -3155,172 +3077,29 @@ pub async fn prepare_container_worker_env(
                 );
             }
         }
-        for (key, value) in crate::agent_runtime::host_login::container_tokens(engine).await {
-            env_map.entry(key).or_insert(value);
-        }
         for (key, value) in &resolved.env {
             env_map.insert(key.clone(), value.clone());
         }
-        match engine {
-            "codex" => {
-                if let Some(src_codex) = crate::agent_runtime::host_login::login_root("codex") {
-                    let dst_codex = host_home.join(".codex");
-                    for name in ["auth.json", "config.toml"] {
-                        let path = src_codex.join(name);
-                        match std::fs::read(&path) {
-                            Ok(bytes) => {
-                                write_private_file(&state_dir, &dst_codex.join(name), &bytes)
-                                    .map_err(|error| RuntimeError::new("runtime.io_error", error))?
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(error) => {
-                                return Err(RuntimeError::new(
-                                    "credential.material_invalid",
-                                    format!("cannot project Codex {name}: {error}"),
-                                ));
-                            }
-                        }
-                    }
-                    env_map.insert("CODEX_HOME".to_owned(), format!("{container_home}/.codex"));
-                }
-            }
-            "claude" => {
-                for k in [
-                    "ANTHROPIC_API_KEY",
-                    "ANTHROPIC_AUTH_TOKEN",
-                    "CLAUDE_CODE_OAUTH_TOKEN",
-                    "ANTHROPIC_BASE_URL",
-                ] {
-                    if let Ok(v) = std::env::var(k)
-                        && !v.trim().is_empty()
-                    {
-                        let val = if k.ends_with("_URL") {
-                            rewrite_localhost_url(&v)
-                        } else {
-                            v
-                        };
-                        env_map.insert(k.to_owned(), val);
-                    }
-                }
-                if let Some(h) = &host_user_home {
-                    let src_claude = crate::agent_runtime::host_login::login_root("claude")
-                        .unwrap_or_else(|| h.join(".claude"));
-                    let dst_claude = host_home.join(".claude");
-                    for name in [".credentials.json", "settings.json"] {
-                        let p = src_claude.join(name);
-                        if let Ok(bytes) = std::fs::read(&p) {
-                            write_private_file(&state_dir, &dst_claude.join(name), &bytes)
-                                .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                        }
-                    }
-                }
-            }
-            "grok" => {
-                if let Some(h) = &host_user_home {
-                    let src = crate::agent_runtime::host_login::login_root("grok")
-                        .unwrap_or_else(|| h.join(".grok"));
-                    let dst = host_home.join(".grok");
-                    copy_dir_recursive(&state_dir, &src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert("GROK_HOME".to_owned(), format!("{container_home}/.grok"));
-                }
-            }
-            "kimi" => {
-                if let Some(h) = &host_user_home {
-                    let src = crate::agent_runtime::host_login::login_root("kimi")
-                        .unwrap_or_else(|| h.join(".kimi-code"));
-                    let dst = host_home.join(".kimi-code");
-                    copy_dir_recursive(&state_dir, &src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert(
-                        "KIMI_CODE_HOME".to_owned(),
-                        format!("{container_home}/.kimi-code"),
-                    );
-                }
-            }
-            "opencode" => {
-                if let Some(h) = &host_user_home {
-                    let src = std::env::var_os("XDG_DATA_HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| h.join(".local/share"))
-                        .join("opencode");
-                    let dst = host_home.join(".local/share/opencode");
-                    copy_dir_recursive(&state_dir, &src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    let config_src = std::env::var_os("OPENCODE_CONFIG_DIR")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| {
-                            std::env::var_os("XDG_CONFIG_HOME")
-                                .map(PathBuf::from)
-                                .unwrap_or_else(|| h.join(".config"))
-                                .join("opencode")
-                        });
-                    copy_dir_recursive(
-                        &state_dir,
-                        &config_src,
-                        &host_home.join(".config/opencode"),
-                    )
-                    .map_err(|error| RuntimeError::new("runtime.io_error", error))?;
-                    env_map.insert(
-                        "OPENCODE_CONFIG_DIR".into(),
-                        format!("{container_home}/.config/opencode"),
-                    );
-                    if let Some(path) = std::env::var_os("OPENCODE_CONFIG") {
-                        let bytes = std::fs::read(path).map_err(|error| {
-                            RuntimeError::new("credential.material_invalid", error.to_string())
-                        })?;
-                        write_private_file(
-                            &state_dir,
-                            &host_home.join(".config/opencode/selected.jsonc"),
-                            &bytes,
-                        )
-                        .map_err(|error| RuntimeError::new("runtime.io_error", error))?;
-                        env_map.insert(
-                            "OPENCODE_CONFIG".into(),
-                            format!("{container_home}/.config/opencode/selected.jsonc"),
-                        );
-                    }
-                }
-            }
-            "pi" => {
-                if let Some(h) = &host_user_home {
-                    let src = crate::agent_runtime::host_login::login_root("pi")
-                        .unwrap_or_else(|| h.join(".pi/agent"));
-                    let dst = host_home.join(".pi/agent");
-                    copy_dir_recursive(&state_dir, &src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert(
-                        "PI_CODING_AGENT_DIR".into(),
-                        format!("{container_home}/.pi/agent"),
-                    );
-                }
-            }
-            "omp" => {
-                if let Some(h) = &host_user_home {
-                    let src = crate::agent_runtime::host_login::login_root("omp")
-                        .unwrap_or_else(|| h.join(".omp/agent"));
-                    let dst = host_home.join(".omp/agent");
-                    copy_dir_recursive(&state_dir, &src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert(
-                        "PI_CODING_AGENT_DIR".into(),
-                        format!("{container_home}/.omp/agent"),
-                    );
-                }
-            }
-            "droid"
-                if env_map
-                    .get("FACTORY_API_KEY")
-                    .is_none_or(|key| key.trim().is_empty()) =>
-            {
-                return Err(RuntimeError::new(
-                    "credential.container_login_unavailable",
-                    "Droid 本机安全登录存储不能直接投递到容器；请选择 Factory API Key 凭据",
-                ));
-            }
-            _ => {}
+        // The host's own pi login is the only login a `system:` credential can
+        // project, and only the kernel engine has one.
+        if engine == "pi"
+            && let Some(h) = &host_user_home
+        {
+            let src = crate::agent_runtime::host_login::login_root("pi")
+                .unwrap_or_else(|| h.join(".pi/agent"));
+            let dst = host_home.join(".pi/agent");
+            copy_dir_recursive(&state_dir, &src, &dst)
+                .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
+            env_map.insert(
+                "PI_CODING_AGENT_DIR".into(),
+                format!("{container_home}/.pi/agent"),
+            );
         }
     } else {
+        // Generic fallback for a credential ref that is neither a pi account
+        // (handled above by `pi_container_account`) nor a system login. It keeps
+        // the kernel engine's env keys — an API key and its base URL — and
+        // passes anything else through unchanged.
         let acct_id = resolved
             .credential_id
             .strip_prefix("account:")
@@ -3334,20 +3113,10 @@ pub async fn prepare_container_worker_env(
         for (k, v) in &resolved.env {
             match k.as_str() {
                 "XDG_DATA_HOME" | "XDG_CONFIG_HOME" | "XDG_CACHE_HOME" | "XDG_STATE_HOME" => {}
-                "OPENCODE_CONFIG" => {}
                 _ if v.is_empty() => {
                     env_map.insert(k.clone(), String::new());
                 }
-                "ANTHROPIC_API_KEY"
-                | "ANTHROPIC_AUTH_TOKEN"
-                | "CLAUDE_CODE_OAUTH_TOKEN"
-                | "OPENAI_API_KEY"
-                | "OPENCODE_API_KEY"
-                | "CURSOR_API_KEY"
-                | "CURSOR_AUTH_TOKEN"
-                | "FACTORY_API_KEY"
-                | "XAI_API_KEY"
-                | "KIMI_MODEL_API_KEY" => {
+                "OPENAI_API_KEY" => {
                     if let Some(acct_dir) = &acct_host_dir {
                         let file_path = acct_dir.join(k);
                         write_private_file(&state_dir, &file_path, v.as_bytes())
@@ -3359,46 +3128,8 @@ pub async fn prepare_container_worker_env(
                     }
                     env_map.insert(k.clone(), v.clone());
                 }
-                "ANTHROPIC_BASE_URL"
-                | "OPENAI_BASE_URL"
-                | "CURSOR_ENDPOINT"
-                | "GROK_MODELS_BASE_URL"
-                | "KIMI_MODEL_BASE_URL" => {
+                "OPENAI_BASE_URL" => {
                     env_map.insert(k.clone(), rewrite_localhost_url(v));
-                }
-                "CODEX_HOME" => {
-                    let src = Path::new(v);
-                    let dst = host_home.join(".codex");
-                    copy_dir_recursive(&state_dir, src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert("CODEX_HOME".to_owned(), format!("{container_home}/.codex"));
-                }
-                "KIMI_CODE_HOME" => {
-                    let src = Path::new(v);
-                    let dst = host_home.join(".kimi-code");
-                    copy_dir_recursive(&state_dir, src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert(
-                        "KIMI_CODE_HOME".to_owned(),
-                        format!("{container_home}/.kimi-code"),
-                    );
-                }
-                "PI_CODING_AGENT_DIR" if engine == "omp" => {
-                    let src = Path::new(v);
-                    let dst = host_home.join(".omp/agent");
-                    copy_dir_recursive(&state_dir, src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e.to_string()))?;
-                    env_map.insert(
-                        "PI_CODING_AGENT_DIR".to_owned(),
-                        format!("{container_home}/.omp/agent"),
-                    );
-                }
-                "GROK_HOME" => {
-                    let src = Path::new(v);
-                    let dst = host_home.join(".grok");
-                    copy_dir_recursive(&state_dir, src, &dst)
-                        .map_err(|e| RuntimeError::new("runtime.io_error", e))?;
-                    env_map.insert("GROK_HOME".to_owned(), format!("{container_home}/.grok"));
                 }
                 _ => {
                     env_map.insert(k.clone(), v.clone());
@@ -3547,147 +3278,6 @@ fn build_engine_invocation(
         .filter(|s| !s.is_empty() && *s != "default");
 
     match eng.as_str() {
-        "claude" => {
-            let mut argv = vec![
-                "claude".to_owned(),
-                "-p".to_owned(),
-                "--output-format".to_owned(),
-                "stream-json".to_owned(),
-                "--verbose".to_owned(),
-                "--dangerously-skip-permissions".to_owned(),
-                "--no-session-persistence".to_owned(),
-            ];
-            if let Some(model_id) = m {
-                argv.extend(["--model".to_owned(), model_id.to_owned()]);
-            }
-            if let Some(effort) = eff
-                && ["low", "medium", "high", "max"].contains(&effort)
-            {
-                argv.extend(["--effort".to_owned(), effort.to_owned()]);
-            }
-            Ok((argv, Some(prompt.to_owned())))
-        }
-        "codex" => {
-            let mut argv = vec!["codex".to_owned(), "exec".to_owned()];
-            let pairs = env
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect::<Vec<_>>();
-            argv.extend(agent::codex::provider_args(&pairs).map_err(|error| {
-                RuntimeError::new("credential.provider_config_invalid", error.to_string())
-            })?);
-            if let Some(effort) = eff {
-                let mapped = if effort == "max" { "xhigh" } else { effort };
-                if ["minimal", "low", "medium", "high", "xhigh"].contains(&mapped) {
-                    argv.extend([
-                        "-c".to_owned(),
-                        format!("model_reasoning_effort=\"{mapped}\""),
-                    ]);
-                }
-            }
-            argv.extend([
-                "--json".to_owned(),
-                "--ephemeral".to_owned(),
-                "--dangerously-bypass-approvals-and-sandbox".to_owned(),
-                "--skip-git-repo-check".to_owned(),
-            ]);
-            if let Some(model_id) = m {
-                argv.extend(["--model".to_owned(), model_id.to_owned()]);
-            }
-            argv.push("-".to_owned());
-            Ok((argv, Some(prompt.to_owned())))
-        }
-        "cursor" => {
-            let mut argv = vec![
-                "/home/kali/.local/bin/cursor-agent".to_owned(),
-                "-p".to_owned(),
-                "--output-format".to_owned(),
-                "stream-json".to_owned(),
-                "--force".to_owned(),
-                "--trust".to_owned(),
-            ];
-            if let Some(endpoint) = env
-                .get("CURSOR_ENDPOINT")
-                .filter(|value| !value.trim().is_empty())
-            {
-                argv.extend(["--endpoint".into(), endpoint.clone()]);
-            }
-            if let Some(model_id) = m {
-                argv.extend(["--model".to_owned(), model_id.to_owned()]);
-            }
-            argv.push(prompt.to_owned());
-            Ok((argv, None))
-        }
-        "droid" => {
-            let mut argv = vec![
-                "droid".to_owned(),
-                "exec".to_owned(),
-                "--skip-permissions-unsafe".to_owned(),
-                "--output-format".to_owned(),
-                "stream-json".to_owned(),
-            ];
-            if let Some(model_id) = m {
-                argv.extend(["--model".to_owned(), model_id.to_owned()]);
-            }
-            if let Some(effort) = eff {
-                argv.extend(["--reasoning-effort".to_owned(), effort.to_owned()]);
-            }
-            argv.extend(["--file".to_owned(), "/dev/stdin".to_owned()]);
-            Ok((argv, Some(prompt.to_owned())))
-        }
-        "opencode" => {
-            let mut argv = vec![
-                "opencode".to_owned(),
-                "run".to_owned(),
-                "--format".to_owned(),
-                "json".to_owned(),
-            ];
-            let selected = m.or_else(|| {
-                env.get("MUTEKI_OPENCODE_MODEL")
-                    .map(String::as_str)
-                    .filter(|value| !value.is_empty())
-            });
-            if selected.is_none()
-                && env
-                    .get("MUTEKI_OPENCODE_PROVIDER")
-                    .is_some_and(|value| !value.is_empty())
-            {
-                return Err(RuntimeError::new(
-                    "credential.model_required",
-                    "OpenCode 自定义端点必须指定模型 ID",
-                ));
-            }
-            if let Some(model_id) = selected {
-                let selected = match env.get("MUTEKI_OPENCODE_PROVIDER").map(String::as_str) {
-                    Some(provider)
-                        if !provider.is_empty()
-                            && !model_id.starts_with(&format!("{provider}/")) =>
-                    {
-                        format!("{provider}/{model_id}")
-                    }
-                    _ => model_id.to_owned(),
-                };
-                argv.extend(["--model".to_owned(), selected]);
-            }
-            argv.push(prompt.to_owned());
-            Ok((argv, None))
-        }
-        "kimi" => {
-            let mut argv = vec![
-                "kimi".to_owned(),
-                "--prompt".to_owned(),
-                prompt.to_owned(),
-                "--output-format".to_owned(),
-                "stream-json".to_owned(),
-            ];
-            if let Some(model_id) = m.filter(|_| {
-                env.get("KIMI_MODEL_NAME")
-                    .is_none_or(|value| value.trim().is_empty())
-            }) {
-                argv.extend(["--model".to_owned(), model_id.to_owned()]);
-            }
-            Ok((argv, None))
-        }
         "pi" => {
             let mut argv = if interactive {
                 vec![
@@ -3762,65 +3352,18 @@ fn build_engine_invocation(
                     argv.extend(["--model".to_owned(), model_id.to_owned()]);
                 }
             }
+            // `pi` accepts a fixed set of thinking levels. A profile value it
+            // does not know (`default`, an empty string, a flavour name) means
+            // "leave the level alone" rather than an error.
+            if let Some(level) = eff.filter(|level| {
+                matches!(
+                    *level,
+                    "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                )
+            }) {
+                argv.extend(["--thinking".to_owned(), level.to_owned()]);
+            }
             Ok((argv, (!interactive).then(|| prompt.to_owned())))
-        }
-        "omp" => {
-            let mut argv = vec![
-                "/home/kali/.local/bin/omp".to_owned(),
-                "-p".to_owned(),
-                "--mode".to_owned(),
-                "json".to_owned(),
-                "--no-session".to_owned(),
-            ];
-            if let Some(system) = env.get("MUTEKI_OMP_SYSTEM_PROMPT") {
-                argv.extend(["--system-prompt".to_owned(), system.clone()]);
-            }
-            let provider = env
-                .get("MUTEKI_OMP_PROVIDER")
-                .filter(|value| !value.is_empty());
-            let selected = env
-                .get("MUTEKI_OMP_MODEL")
-                .map(String::as_str)
-                .filter(|value| !value.is_empty())
-                .or(m);
-            if let Some(model_id) = selected {
-                if let Some(provider) = provider {
-                    argv.extend([
-                        "--provider".into(),
-                        provider.clone(),
-                        "--model".into(),
-                        model_id
-                            .strip_prefix(&format!("{provider}/"))
-                            .unwrap_or(model_id)
-                            .into(),
-                    ]);
-                } else if let Some((prov, rest)) = model_id.split_once('/') {
-                    argv.extend([
-                        "--provider".to_owned(),
-                        prov.to_owned(),
-                        "--model".to_owned(),
-                        rest.to_owned(),
-                    ]);
-                } else {
-                    argv.extend(["--model".to_owned(), model_id.to_owned()]);
-                }
-            }
-            Ok((argv, Some(prompt.to_owned())))
-        }
-        "grok" => {
-            let mut argv = vec![
-                "/home/kali/.grok/bin/grok".to_owned(),
-                "--permission-mode".to_owned(),
-                "bypassPermissions".to_owned(),
-                "--no-subagents".to_owned(),
-                "--output-format".to_owned(),
-                "streaming-messages-json".to_owned(),
-            ];
-            if let Some(model_id) = m {
-                argv.extend(["--model".to_owned(), model_id.to_owned()]);
-            }
-            argv.extend(["-p".to_owned(), prompt.to_owned()]);
-            Ok((argv, None))
         }
         _ => Err(RuntimeError::unsupported(format!(
             "引擎 {eng} 不支持容器内 CLI 执行"
@@ -4239,287 +3782,6 @@ pub async fn run_container_pi_catalog(
     result
 }
 
-/// Run a descriptor's pure CLI catalog command in the Worker image.
-/// The command receives the same private account projection as a Worker but
-/// never submits a model prompt.
-async fn container_catalog_stdout(
-    state: &AppState,
-    settings: &Value,
-    handle: &ContainerHandle,
-    env: HashMap<String, String>,
-    argv: Vec<String>,
-    stdin: Option<String>,
-    engine: &str,
-    tag: &str,
-) -> Result<String, RuntimeError> {
-    let reservation = admit_probe(
-        state,
-        &handle.run_id,
-        tag,
-        settings,
-        Duration::from_secs(60),
-    )
-    .await?;
-    let spec = WorkerSpec {
-        reservation_id: Some(reservation.id().to_owned()),
-        owner_run_id: None,
-        owner_token: None,
-        owner_workspace: None,
-        argv,
-        cwd: CONTAINER_WORKSPACE.to_owned(),
-        stdin,
-        stdin_mode: None,
-        env,
-        timeout_sec: 60,
-        tag: Some(tag.to_owned()),
-        output_limit_bytes: handle.limits.output_limit_bytes,
-        disk_limit_bytes: handle.limits.disk_limit_bytes,
-    };
-    let (_worker_id, mut rx) = handle
-        .link
-        .start_worker(&spec)
-        .await
-        .map_err(|e| RuntimeError::new("model_catalog.start_failed", e))?;
-    let mut stdout = String::new();
-    let mut exit_rc = None;
-    let deadline = Instant::now() + Duration::from_secs(70);
-    while Instant::now() < deadline {
-        let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await else {
-            continue;
-        };
-        match frame.t.as_str() {
-            "transport_error" => {
-                return Err(RuntimeError::new("runtime.execution_unknown", frame.error));
-            }
-            "out" => {
-                stdout.push_str(&frame.line);
-                stdout.push('\n');
-            }
-            "exit" => {
-                exit_rc = Some(frame.rc);
-                break;
-            }
-            _ => {}
-        }
-    }
-    match exit_rc {
-        None => Err(RuntimeError::new(
-            "model_catalog.timeout",
-            format!("{engine} 容器模型目录超时"),
-        )),
-        Some(rc) if rc != 0 => Err(RuntimeError::new(
-            "model_catalog.command_failed",
-            format!("{engine} 模型目录命令退出 {rc}"),
-        )),
-        _ => Ok(stdout),
-    }
-}
-
-/// Codex's bundled catalog is local data in the CLI. Run it without a network
-/// or account projection so this refresh cannot use a host login or send a
-/// model turn. The source descriptor defines this exact fallback argv.
-pub async fn run_container_codex_bundled_catalog() -> Result<Vec<Value>, RuntimeError> {
-    if let Some(socket) = crate::runner::configured_socket() {
-        let value = crate::runner::request(&socket, "/v1/catalog/codex-bundled")
-            .await
-            .map_err(|e| RuntimeError::new("runner.catalog_failed", e))?;
-        return serde_json::from_value(value)
-            .map_err(|e| RuntimeError::new("runner.catalog_invalid", e.to_string()));
-    }
-    let descriptor = descriptors::find("codex")
-        .ok_or_else(|| RuntimeError::new("engine.unknown", "未知引擎：codex"))?;
-    let model_spec = &descriptor.public()["models"];
-    let parser = model_spec["parser"].as_str().unwrap_or("");
-    let argv: Vec<&str> = model_spec["fallback_argv"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if argv.is_empty() {
-        return Err(RuntimeError::unsupported("Codex 没有 CLI 内置模型目录命令"));
-    }
-    let image = resolve_worker_image();
-    let name = format!(
-        "muteki-codex-catalog-{}",
-        &uuid::Uuid::new_v4().to_string()[..8]
-    );
-    let mut command = crate::host_process::command("docker");
-    command.args([
-        "run",
-        "--rm",
-        "--pull=never",
-        "--network",
-        "none",
-        "--user",
-        "0:0",
-        "--name",
-        &name,
-        "--entrypoint",
-        "codex",
-        "-e",
-        "CODEX_HOME=/tmp/muteki-codex-empty",
-        "-e",
-        "HOME=/tmp",
-        "-e",
-        "NO_COLOR=1",
-        &image,
-    ]);
-    command
-        .args(&argv)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(70), command.output()).await;
-    let output = match output {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
-            return Err(RuntimeError::new(
-                "model_catalog.start_failed",
-                error.to_string(),
-            ));
-        }
-        Err(_) => {
-            let _ = crate::host_process::command("docker")
-                .args(["rm", "-f", &name])
-                .output()
-                .await;
-            return Err(RuntimeError::new(
-                "model_catalog.timeout",
-                "Codex 内置模型目录超时",
-            ));
-        }
-    };
-    if !output.status.success() {
-        return Err(RuntimeError::new(
-            "model_catalog.command_failed",
-            format!("Codex 内置模型目录命令退出 {}", output.status),
-        ));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let models = crate::agent_runtime::catalog::parse_cli_output(
-        parser,
-        &stdout,
-        "codex debug models --bundled",
-    )?;
-    if models.is_empty() {
-        return Err(RuntimeError::new(
-            "model_catalog.empty",
-            "Codex 内置目录没有返回模型",
-        ));
-    }
-    Ok(models)
-}
-
-pub async fn run_container_cli_catalog(
-    state: &AppState,
-    engine: &str,
-    credential_id: &str,
-    settings: &Value,
-) -> Result<Vec<Value>, RuntimeError> {
-    if !matches!(
-        engine,
-        "kimi" | "omp" | "droid" | "grok" | "opencode" | "cursor"
-    ) {
-        return Err(RuntimeError::unsupported(format!(
-            "{engine} 没有已接入的容器 CLI 模型目录"
-        )));
-    }
-    let descriptor = descriptors::find(engine)
-        .ok_or_else(|| RuntimeError::new("engine.unknown", format!("未知引擎：{engine}")))?;
-    let parser = descriptor.public()["models"]["parser"]
-        .as_str()
-        .unwrap_or("");
-    let stdin = crate::agent_runtime::catalog::catalog_stdin(&descriptor.public()["models"]);
-    let mut argv = vec![crate::native_credentials::container_binary(engine).to_owned()];
-    argv.extend(
-        descriptor.public()["models"]["argv"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned)),
-    );
-    let probe_id = format!("catalog-{}", &uuid::Uuid::new_v4().to_string()[..8]);
-    let workspace = native_chat::node_state_dir(state)
-        .join("runtime")
-        .join("probes")
-        .join(&probe_id);
-    std::fs::create_dir_all(&workspace)
-        .map_err(|e| RuntimeError::new("runtime.io_error", e.to_string()))?;
-    let handle = match ensure_run_container(state, &probe_id, &workspace, settings).await {
-        Ok(handle) => handle,
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&workspace);
-            return Err(RuntimeError::new("runtime.container_failed", error));
-        }
-    };
-    let result = async {
-        let (env, _) = prepare_container_worker_env(
-            state,
-            &handle,
-            "catalog-1",
-            engine,
-            credential_id,
-            None,
-            &[("NO_COLOR".to_owned(), "1".to_owned())],
-        )
-        .await?;
-        let first = container_catalog_stdout(
-            state,
-            settings,
-            &handle,
-            env.clone(),
-            argv.clone(),
-            stdin.clone(),
-            engine,
-            "catalog-1",
-        )
-        .await;
-        let mut models = match first {
-            Ok(stdout) => crate::agent_runtime::catalog::parse_cli_output(
-                parser,
-                stdout.trim(),
-                &argv.join(" "),
-            )?,
-            Err(error) if engine == "opencode" && error.code == "model_catalog.command_failed" => {
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
-        if engine == "opencode" && models.is_empty() {
-            let fallback = vec![argv[0].clone(), "models".to_owned()];
-            let stdout = container_catalog_stdout(
-                state,
-                settings,
-                &handle,
-                env,
-                fallback.clone(),
-                None,
-                engine,
-                "catalog-2",
-            )
-            .await?;
-            models = crate::agent_runtime::catalog::parse_cli_output(
-                parser,
-                stdout.trim(),
-                &fallback.join(" "),
-            )?;
-        }
-        if models.is_empty() {
-            return Err(RuntimeError::new(
-                "model_catalog.empty",
-                format!("{engine} CLI 没有返回可用模型"),
-            ));
-        }
-        Ok(models)
-    }
-    .await;
-    teardown_run_container(&probe_id).await;
-    let _ = std::fs::remove_dir_all(&workspace);
-    result
-}
-
 pub async fn run_container_model_prompt(
     state: &AppState,
     engine: &str,
@@ -4772,7 +4034,7 @@ mod tests {
         let store = crate::store::Store::open(root.join("muteki.sqlite")).unwrap();
         store.put("system", "state_dir", &json!(root)).unwrap();
         let state = AppState::new(store);
-        state.store.put("credential_accounts","projection-test",&json!({"id":"projection-test","engine":"claude","secret":"synthetic-projection-only","base_url":"https://example.invalid"})).unwrap();
+        state.store.put("credential_accounts","projection-test",&json!({"id":"projection-test","engine":"pi","secret":"synthetic-projection-only","base_url":"https://example.invalid","models":["test-model"]})).unwrap();
         for scope in ["run", "shared"] {
             let id = format!("webproxy-{}", uuid::Uuid::new_v4().simple());
             let workspace = crate::runs::session_dir(&state, &id);
@@ -4798,16 +4060,16 @@ mod tests {
                 &state,
                 &handle,
                 "proxy-solver",
-                "claude",
+                "pi",
                 "account:projection-test",
-                None,
+                Some("test-model"),
                 &[],
             )
             .await
             .unwrap();
-            assert!(home.join(".claude.json").is_file());
+            assert!(home.join(".pi/agent/models.json").is_file());
             let spec=WorkerSpec {reservation_id:Some(reservation.id().to_owned()),owner_run_id:None,owner_token:None,owner_workspace:None,
-                argv:vec!["/bin/sh".into(),"-c".into(),"test \"$(cat \"$ANTHROPIC_API_KEY_FILE\")\" = \"$ANTHROPIC_API_KEY\" || exit 8; read line; printf 'before-gap\\n'; sleep 2; printf '%s' \"$line\"; printf persisted > proxy-result.txt".into()],
+                argv:vec!["/bin/sh".into(),"-c".into(),"test -r \"$PI_CODING_AGENT_DIR/models.json\" || exit 8; read line; printf 'before-gap\\n'; sleep 2; printf '%s' \"$line\"; printf persisted > proxy-result.txt".into()],
                 cwd:handle.container_workspace.clone(),stdin:None,stdin_mode:Some("stream".into()),env:projected_env,
                 timeout_sec:20,tag:Some("proxy-solver".into()),output_limit_bytes:1048576,disk_limit_bytes:10485760};
             let (worker, mut frames) = handle.link.start_worker(&spec).await.unwrap();
@@ -4929,29 +4191,9 @@ mod tests {
                         &state,
                         &handle,
                         "escape",
-                        "claude",
+                        "pi",
                         "account:projection-test",
-                        None,
-                        &[]
-                    )
-                    .await
-                    .is_err()
-                );
-                let key = handle
-                    .host_accounts_dir
-                    .as_ref()
-                    .unwrap()
-                    .join("projection-test/ANTHROPIC_API_KEY");
-                std::fs::remove_file(&key).unwrap();
-                std::os::unix::fs::symlink(&sentinel, &key).unwrap();
-                assert!(
-                    prepare_container_worker_env(
-                        &state,
-                        &handle,
-                        "proxy-solver",
-                        "claude",
-                        "account:projection-test",
-                        None,
+                        Some("test-model"),
                         &[]
                     )
                     .await
@@ -4959,7 +4201,6 @@ mod tests {
                 );
                 assert_eq!(std::fs::read(&sentinel).unwrap(), b"original");
                 assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
-                std::fs::remove_file(&key).unwrap();
                 std::fs::remove_file(&escape).unwrap();
             }
             teardown_run_container_checked(&id).await.unwrap();

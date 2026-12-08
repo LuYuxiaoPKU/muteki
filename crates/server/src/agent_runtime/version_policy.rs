@@ -229,11 +229,11 @@ pub fn annotate_health_snapshot(store: &Store, engine: &str, health: &mut Value)
     let installed = if !existing_installed.is_empty() {
         existing_installed
     } else {
-        version_check::installed_version(&norm, &runtime_ver)
+        version_check::installed_version(&runtime_ver)
     };
 
     let cmp = (!installed.is_empty() && !min_ver.is_empty())
-        .then(|| version_check::compare_for_engine(&norm, &installed, &min_ver))
+        .then(|| version_check::compare(&installed, &min_ver))
         .flatten();
     let meets_min = cmp.is_some_and(|ord| ord >= 0);
     let below_raw = cmp == Some(-1);
@@ -351,14 +351,14 @@ pub async fn resolve_local_engine_version(
                 && entry.mtime_nanos == mtime_nanos
                 && entry.size == size
             {
-                let parsed = version_check::installed_version(desc.engine(), &entry.raw_version);
+                let parsed = version_check::installed_version(&entry.raw_version);
                 return Ok((binary.path, entry.raw_version, parsed));
             }
         }
         if explicit_binary.is_none()
             && let Some(rv) = cached_health_runtime_version(&state.store, desc, &binary.path)
         {
-            let parsed = version_check::installed_version(desc.engine(), &rv);
+            let parsed = version_check::installed_version(&rv);
             if !parsed.is_empty() {
                 local_version_cache().lock().unwrap().insert(
                     cache_key,
@@ -377,7 +377,7 @@ pub async fn resolve_local_engine_version(
     let raw = runtime_api::run_version(&binary.path)
         .await
         .map_err(|detail| RuntimeError::new("runtime.binary_unrunnable", detail))?;
-    let parsed = version_check::installed_version(desc.engine(), &raw);
+    let parsed = version_check::installed_version(&raw);
     local_version_cache().lock().unwrap().insert(
         cache_key,
         LocalVersionCacheEntry {
@@ -422,7 +422,7 @@ pub async fn verify_local_engine(
     if installed.is_empty() {
         return Ok(());
     }
-    if version_check::compare_for_engine(&norm, &installed, &min_ver) == Some(-1) {
+    if version_check::compare(&installed, &min_ver) == Some(-1) {
         let display = spec(&norm)
             .map(|s| s.display_name)
             .unwrap_or(desc.identity.display_name.as_str());
@@ -494,9 +494,9 @@ pub async fn verify_worker_engine(
             return Ok(());
         }
         let raw_ver = cap_entry["version"].as_str().unwrap_or("").trim();
-        let installed = version_check::installed_version(&norm, raw_ver);
+        let installed = version_check::installed_version(raw_ver);
         if !installed.is_empty()
-            && version_check::compare_for_engine(&norm, &installed, &min_ver) == Some(-1)
+            && version_check::compare(&installed, &min_ver) == Some(-1)
         {
             let host_hint = if !upgrade_cmd.is_empty() {
                 format!(
@@ -564,7 +564,7 @@ pub async fn evaluate_all(state: &AppState, fresh: bool) -> Value {
         let local_json = match local_map.remove(item.engine) {
             Some(Ok((bin_path, raw_ver, installed))) => {
                 let cmp = (!installed.is_empty() && !min_ver.is_empty())
-                    .then(|| version_check::compare_for_engine(item.engine, &installed, &min_ver))
+                    .then(|| version_check::compare(&installed, &min_ver))
                     .flatten();
                 let (status, meets_min, below_min, detail) = match cmp {
                     Some(-1) => (
@@ -676,9 +676,9 @@ pub async fn evaluate_all(state: &AppState, fresh: bool) -> Value {
                 })
             } else {
                 let raw_ver = cap_row["version"].as_str().unwrap_or("").trim();
-                let installed = version_check::installed_version(item.engine, raw_ver);
+                let installed = version_check::installed_version(raw_ver);
                 let cmp = (!installed.is_empty() && !min_ver.is_empty())
-                    .then(|| version_check::compare_for_engine(item.engine, &installed, &min_ver))
+                    .then(|| version_check::compare(&installed, &min_ver))
                     .flatten();
                 let (status, meets_min, below_min, detail) = match cmp {
                     Some(-1) => (

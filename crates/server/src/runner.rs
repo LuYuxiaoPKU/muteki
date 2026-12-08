@@ -237,10 +237,6 @@ async fn shutdown(Json(body):Json<Value>) -> Result<Json<Value>,(axum::http::Sta
 async fn image() -> Json<Value> { Json(crate::runs::container_exec::inspect_worker_image_status_local().await) }
 async fn pull_image()->Json<Value>{let (ok,result)=crate::runs::container_exec::pull_or_verify_worker_image().await;Json(json!({"ok":ok,"result":result}))}
 async fn engine_health()->Json<Value>{Json(crate::native_credentials::container_health_local().await)}
-async fn codex_catalog()->Result<Json<Value>,(axum::http::StatusCode,Json<Value>)>{
-    crate::runs::container_exec::run_container_codex_bundled_catalog().await.map(|rows|Json(json!(rows)))
-        .map_err(|e|(axum::http::StatusCode::CONFLICT,Json(json!({"error":e.to_string()}))))
-}
 async fn update_shell_environment(Json(body): Json<Value>) -> Json<Value> {
     let changed = body
         .get("env")
@@ -256,7 +252,7 @@ fn router() -> Router {
     Router::new().route("/v1/health",get(health)).route("/v1/shutdown",axum::routing::post(shutdown))
         .route("/v1/worker-image",get(image))
         .route("/v1/worker-image/pull",axum::routing::post(pull_image))
-        .route("/v1/engines/health",get(engine_health)).route("/v1/catalog/codex-bundled",get(codex_catalog))
+        .route("/v1/engines/health",get(engine_health))
         .route("/v1/shell-environment", axum::routing::post(update_shell_environment))
 }
 

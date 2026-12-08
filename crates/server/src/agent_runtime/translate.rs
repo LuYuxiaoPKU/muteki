@@ -1940,11 +1940,11 @@ mod tests {
     impl Harness {
         fn new(mode: &str) -> Self {
             let declared: Vec<String> = access::ALL_MODES.iter().map(|mode| (*mode).to_owned()).collect();
-            let plan = access::plan(ProviderKind::ClaudeCode, "claude.sdk", true, &declared, mode).unwrap();
+            let plan = access::plan(ProviderKind::Pi, "pi.rpc", true, &declared, mode).unwrap();
             let identity = Identity {
                 agent_session_id: "session-1".into(),
-                engine: "claude".into(),
-                adapter_id: "claude.sdk".into(),
+                engine: "pi".into(),
+                adapter_id: "pi.rpc".into(),
                 instance_id: "default".into(),
                 transport: "structured".into(),
                 cwd: "/tmp".into(),

@@ -22,27 +22,6 @@ const CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 /// `model[option=value,...]` selections are carried as `acp:cfg:<option>` ids.
 const CONFIG_OPTION_PREFIX: &str = "acp:cfg:";
 
-/// The stdin a descriptor's catalog command reads, when it reads one.
-pub(crate) fn catalog_stdin(spec: &Value) -> Option<String> {
-    spec["stdin"].as_str().filter(|text| !text.is_empty()).map(|text| format!("{}\n", text.trim_end()))
-}
-
-/// Parse a catalog command's stdout with the descriptor's named parser.
-///
-/// # pi-only build
-///
-/// Upstream Muteki had one parser per engine CLI (`kimi_models`, `omp_models`,
-/// `droid_rpc_models`, `cursor_models`, …). This build has one engine, and its
-/// catalog never goes through this path: the tcode adapter reads it over
-/// `pi --mode rpc` (see [`list`]). A parser name reaching here is therefore a
-/// descriptor this build does not have, and saying so is more useful than a
-/// half-guessed parse.
-pub(crate) fn parse_cli_output(parser: &str, _stdout: &str, command: &str) -> Result<Vec<Value>, RuntimeError> {
-    Err(RuntimeError::unsupported(format!(
-        "模型目录解析器 {parser} 不在 pi-only 构建中（{command}）"
-    )))
-}
-
 fn level_name(value: &Value) -> Option<String> {
     let text = match value {
         Value::String(text) => text.clone(),

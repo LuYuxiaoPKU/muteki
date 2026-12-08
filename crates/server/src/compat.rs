@@ -391,7 +391,7 @@ pub(crate) fn account_engine(value: &Value) -> String {
 }
 
 pub(crate) fn supports_keyless_custom_endpoint(engine: &str) -> bool {
-    matches!(engine, "" | "api" | "pi" | "omp" | "opencode")
+    matches!(engine, "" | "api" | "pi")
 }
 
 pub(crate) fn has_valid_custom_base_url(value: &Value) -> bool {

@@ -5,8 +5,8 @@
 # the red light that catches an upstream merge quietly reintroducing another
 # engine, or re-adding a path this build deleted.
 #
-# It checks design invariants, not code shape: dead per-engine arms that cannot
-# be reached (see MANIFEST N1/N2) are intentional and pass.
+# It checks design invariants, not code shape: engine names that survive as
+# stored-data or display lookups (see MANIFEST N2) are intentional and pass.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$here/../.." && pwd)

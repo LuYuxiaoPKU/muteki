@@ -16,7 +16,6 @@ use tokio::sync::Mutex;
 
 const COMPUTER_SERVER: &str = "cua_repl";
 const RESULT_PAGE_BYTES: usize = 4096;
-const DROID_DELIVERY_BYTES: usize = 30_000;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const REAP_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_EVIDENCE_BYTES: usize = 128*1024*1024;
@@ -358,96 +357,6 @@ fn persist_result(dir: &Path, thread_id: &str, turn_id: &str, call_id: &str, too
     Ok((ref_id, saved, delivered))
 }
 
-fn delivery_size(result: &Value, is_error: bool, call_id: &str) -> usize {
-    let payload = json!({"ok": !is_error, "invocation_id": call_id, "result": result});
-    let text = serde_json::to_string(&payload).unwrap_or_default();
-    let envelope = json!({
-        "content": [{"type": "text", "text": text}],
-        "structuredContent": payload,
-        "isError": is_error,
-    });
-    serde_json::to_vec(&envelope).map(|v| v.len()).unwrap_or(usize::MAX)
-}
-
-fn decorate_droid_result(
-    mut result: Value,
-    saved: &Value,
-    ref_id: &str,
-    call_id: &str,
-    image_input: bool,
-    is_error: bool,
-    has_images: bool,
-) -> Result<Value, Value> {
-    let needs_paging = delivery_size(&result, is_error, call_id) > DROID_DELIVERY_BYTES;
-    let needs_image_readback = is_error && has_images;
-    if !needs_paging && !needs_image_readback {
-        return Ok(result);
-    }
-    let body = serde_json::to_vec(saved).unwrap_or_default();
-    let image_count = saved["content"]
-        .as_array()
-        .map(|items| items.iter().filter(|b| b["type"] == "image").count())
-        .unwrap_or(0);
-    let reference = json!({
-        "ref": ref_id,
-        "image_count": image_count,
-        "bytes": body.len(),
-        "sha256": sha256(&body),
-        "page_sha256": pages(&body).into_iter().map(sha256).collect::<Vec<_>>(),
-        "total_pages": pages(&body).len(),
-        "page_max_bytes": RESULT_PAGE_BYTES,
-        "format": "canonical.result JSON UTF-8",
-    });
-    result["full_result_reference"] = reference.clone();
-    if needs_image_readback {
-        result["image_readback"] = json!({
-            "message": "Original execution remains failed. Droid may omit pixels on failed calls; read saved page 0 with chat_computer_js read_result to receive the original image blocks. No UI action or new screenshot occurs.",
-            "read_result": {"ref": ref_id, "page": 0},
-        });
-    }
-    if delivery_size(&result, is_error, call_id) > DROID_DELIVERY_BYTES {
-        let mut content = vec![json!({
-            "type": "text",
-            "text": "完整电脑证据已保存。请用 chat_computer_js read_result:{ref,page} 逐页读取；不要重复电脑动作。",
-        })];
-        for block in saved["content"].as_array().into_iter().flatten() {
-            if block["type"] == "image" {
-                content.push(block.clone());
-            }
-        }
-        let mut paged = json!({
-            "artifact": result["artifact"],
-            "model_image_input": image_input,
-            "isError": is_error,
-            "full_result_reference": reference.clone(),
-            "content": content,
-        });
-        if needs_image_readback {
-            paged["image_readback"] = result["image_readback"].clone();
-        }
-        result = paged;
-    }
-    if delivery_size(&result, is_error, call_id) > DROID_DELIVERY_BYTES {
-        let mut minimal = json!({
-            "artifact": result["artifact"],
-            "model_image_input": image_input,
-            "isError": is_error,
-            "full_result_reference": reference.clone(),
-            "content": [{"type": "text", "text": "完整电脑证据已保存。请用 chat_computer_js read_result:{ref,page} 逐页读取；不要重复电脑动作。"}],
-        });
-        if needs_image_readback {
-            minimal["image_readback"] = result["image_readback"].clone();
-        }
-        result = minimal;
-    }
-    if delivery_size(&result, is_error, call_id) > DROID_DELIVERY_BYTES {
-        return Err(error(
-            "chat.computer.delivery_overflow",
-            "完整证据已保存，但引用与图片元数据仍超出传输预算；不要重复电脑动作",
-        ));
-    }
-    Ok(result)
-}
 
 fn pages(raw: &[u8]) -> Vec<&[u8]> {
     let mut result = Vec::new();
@@ -731,7 +640,7 @@ impl Broker {
     }
 
     pub async fn invoke(&self, s: &AppState, thread_id: &str, turn_id: &str, call_id: &str,
-        name: &str, arguments: &Value, image_input: bool, droid: bool) -> Result<Outcome, Value> {
+        name: &str, arguments: &Value, image_input: bool) -> Result<Outcome, Value> {
         let _ = self.reap_idle(IDLE_TIMEOUT).await;
         let tool = name.strip_prefix("chat_computer_").unwrap_or("");
         if !matches!(tool, "js" | "js_reset") {
@@ -839,14 +748,9 @@ impl Broker {
             }
             let (ref_id, saved, images) = persist_result(&dir,thread_id,turn_id,call_id,name,arguments,&raw,image_input)?;
             let is_error = raw["isError"] == true;
-            let has_images = !images.is_empty()
-                || saved["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "image"));
             let mut result = json!({"artifact":{"ref":ref_id,"path":dir.join("results").join(format!("{ref_id}.json"))},
                 "model_image_input":image_input,"content":saved["content"],"isError":is_error});
             if !saved["structuredContent"].is_null() { result["structuredContent"] = saved["structuredContent"].clone(); }
-            if droid {
-                result = decorate_droid_result(result, &saved, &ref_id, call_id, image_input, is_error, has_images)?;
-            }
             Ok(Outcome { result, images, is_error, surface: saved["_meta"]["codex/toolSurface"].clone() })
         }.await;
         session.busy = session.busy.saturating_sub(1);

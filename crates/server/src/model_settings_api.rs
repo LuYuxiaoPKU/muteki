@@ -493,34 +493,11 @@ pub(crate) async fn refresh_models(
                 .into_iter().find(|engine| !engine.is_empty()).unwrap_or("")
         }).unwrap_or("");
         let engine = if text(&body, "engine").is_empty() { saved_engine } else { text(&body, "engine") };
-        if matches!(engine, "codex" | "cursor")
-            && (text(&body, "backend") == "container"
-                || (!id.starts_with("system:") && saved.is_none())
-                || !text(&body, "secret").is_empty()
-                || !text(&body, "api_key").is_empty()) {
-            return Ok(Json(json!({"ok":false,"source":engine,"models":[],
-                "credential_id":id,"catalog":{"discovered_models":[],"draft":true},
-                "error_code":"model_catalog.invalid_scope",
-                "detail":format!("{engine} 模型目录需要本地环境与已保存的凭据配置。")})));
-        }
-        if saved.is_none() && !id.starts_with("system:") && matches!(engine, "pi" | "kimi" | "omp" | "droid" | "grok" | "opencode") {
-            return if engine == "pi" {
-                draft_native_catalog::refresh_pi(&state, &id, &body).await.map(Json)
-            } else {
-                draft_native_catalog::refresh_cli(&state, &id, &body, engine).await.map(Json)
-            };
+        if saved.is_none() && !id.starts_with("system:") && engine == "pi" {
+            return draft_native_catalog::refresh_pi(&state, &id, &body).await.map(Json);
         }
         let draft = !text(&body, "secret").is_empty()
             || !text(&body, "api_key").is_empty() || !saved_base.is_empty();
-        if draft && engine == "claude" {
-            let reference: Value = serde_json::from_str(include_str!("runs/worker_models.manual.json"))
-                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read reference catalog"))?;
-            let models = reference["models"][engine].as_array().cloned().unwrap_or_default();
-            let ids: Vec<_> = models.iter().filter_map(|model| model["id"].as_str()).collect();
-            return Ok(Json(json!({"ok":true,"source":format!("{engine}_reference_catalog"),
-                "detail":"Claude 没有稳定的模型清单命令；这里显示参考目录，真实可用性以手动连通测试为准",
-                "models":ids,"credential_id":id,"catalog":{"discovered_models":models,"draft":true},"error_code":""})));
-        }
         if let Some(runtime) = crate::native_credentials::native_target(&state.store, &id, &body)
             .or_else(|| (saved.is_some()
                 && matches!(text(&body, "runtime_instance"), "" | "default"))
@@ -983,14 +960,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     #[tokio::test]
     async fn switching_endpoint_to_official_refreshes_the_draft_connection() {
         let store = crate::store::Store::open(":memory:").unwrap();
-        store.put("credential_accounts", "claude", &json!({"account_id":"claude","engine":"claude",
+        store.put("credential_accounts", "pi", &json!({"account_id":"pi","engine":"pi",
             "base_url":"http://127.0.0.1:1","secret":"synthetic","models":["old-model"]})).unwrap();
         let state = Arc::new(AppState::new(store));
-        let Json(result) = refresh_models(State(state), Path("account:claude".into()),
-            Some(Json(json!({"runtime_instance":"claude.sdk:default","connection":"official","base_url":""})))).await.unwrap();
-        assert_eq!(result["ok"], true);
+        let Json(result) = refresh_models(State(state), Path("account:pi".into()),
+            Some(Json(json!({"runtime_instance":"pi.rpc:default","connection":"official","base_url":""})))).await.unwrap();
         assert_eq!(result["catalog"]["draft"], true);
-        assert_eq!(result["source"], "claude_reference_catalog");
     }
 
     #[test]

@@ -236,7 +236,6 @@ func startWorkerWithRuntime(id string, spec *WorkerSpec, reaper *childReaper, oo
 		return nil, nil, &startErr{"cannot measure worker directory"}
 	}
 	oomObservation := oomTracker.begin()
-	kimiUsage := checkpointKimiUsage(spec, env)
 	if err := reaper.start(cmd); err != nil {
 		oomTracker.cancel(oomObservation)
 		if stdinPipe != nil {
@@ -427,9 +426,6 @@ func startWorkerWithRuntime(id string, spec *WorkerSpec, reaper *childReaper, oo
 		stdinWG.Wait()
 		streamWG.Wait()
 		err := reaper.wait(cmd)
-		if kimiUsage != nil {
-			events <- kimiUsage.frame()
-		}
 		w.stdinMu.Lock()
 		if w.stdinPipe != nil {
 			_ = w.stdinPipe.Close()

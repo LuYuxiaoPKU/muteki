@@ -33,22 +33,8 @@ pub(super) async fn local_probe(state: &AppState,engine: &str,credential: &str,m
         env.insert("PATH".to_owned(), path_env);
     }
     let prompt = "Reply with the single word OK and nothing else.";
-    let (mut argv, input) = if engine == "kimi" {
-        let model = model.trim();
-        let mut argv = vec!["kimi".into(), "--output-format".into(), "stream-json".into(),
-            "--prompt".into(), prompt.into()];
-        let env_model = env.get("KIMI_MODEL_NAME").cloned()
-            .or_else(|| std::env::var("KIMI_MODEL_NAME").ok());
-        let uses_env_model = env_model.as_deref().is_some_and(|name| {
-            name == model || model.strip_prefix("kimi-code/") == Some(name)
-        });
-        if !model.is_empty() && !uses_env_model {
-            argv.extend(["--model".into(), model.into()]);
-        }
-        (argv, None)
-    } else {
-        super::container_exec::build_container_cli_invocation(engine, Some(model), Some(effort), prompt, &env, false)?
-    };
+    let (mut argv, input) =
+        super::container_exec::build_container_cli_invocation(engine, Some(model), Some(effort), prompt, &env, false)?;
     argv[0] = binary.path.to_string_lossy().into_owned();
     if engine == "pi" { argv.push("--no-tools".into()); }
     let scratch = tempfile::Builder::new().prefix("muteki-cli-readiness-").tempdir()

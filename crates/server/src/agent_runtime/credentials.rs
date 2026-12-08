@@ -168,11 +168,6 @@ fn file(base: Option<&Path>, name: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn dir(base: Option<&Path>, name: &str) -> Option<String> {
-    let path = base?.join(name);
-    path.is_dir()
-        .then(|| std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned())
-}
 
 pub(crate) fn private_dir(path: &Path) -> Result<(), RuntimeError> {
     std::fs::create_dir_all(path)
@@ -656,61 +651,9 @@ fn pi_account_env(
     Ok(env)
 }
 
-fn account_model(model: Option<&str>, row: &Value, base: Option<&Path>, fallback: &str) -> String {
-    model.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
-        .or_else(|| text(row, "default_model"))
-        .or_else(|| file(base, "MODEL"))
-        .unwrap_or_else(|| fallback.to_owned())
-}
 
-fn account_profile(state_dir: &Path, id: &str, engine: &str, model: &str) -> Result<std::path::PathBuf, RuntimeError> {
-    let root = state_dir.join("runtime-credentials").join(id);
-    let digest = Sha512::digest(model.as_bytes());
-    let profile = root.join(format!("{engine}-agent"))
-        .join(format!("{:x}", digest).chars().take(32).collect::<String>());
-    for dir in [state_dir.join("runtime-credentials"), root, profile.parent().unwrap().to_owned(), profile.clone()] {
-        private_dir(&dir)?;
-    }
-    Ok(profile)
-}
 
-fn omp_account_env(store: &Store, state_dir: &Path, id: &str, row: &Value, base: Option<&Path>,
-    secret: Option<&str>, base_url: Option<&str>, model: Option<&str>) -> Result<Vec<(String,String)>, RuntimeError> {
-    let mut env = Vec::new();
-    if let Some(base_url) = base_url {
-        let api_key = secret.filter(|s| !s.is_empty()).unwrap_or("muteki-keyless");
-        let selected = account_model(model,row,base,"");
-        if selected.is_empty() {
-            return Err(RuntimeError::new("credential.model_required", "OMP 自定义端点必须指定模型 ID"));
-        }
-        let model_id = selected.strip_prefix("muteki/").unwrap_or(&selected);
-        let capabilities = pi_model_capabilities_with_catalog(store, id, base, row, model_id)?;
-        let mut config = format!("providers:\n  muteki:\n    baseUrl: {}\n    api: openai-completions\n    apiKey: {}\n    models:\n      - id: {}\n",
-            json!(base_url),json!(api_key),json!(model_id));
-        for (source,target) in [("context_window","contextWindow"),("max_output_tokens","maxTokens")] {
-            if let Some(value)=capabilities[source].as_u64() {
-                config.push_str(&format!("        {target}: {value}\n"));
-            }
-        }
-        let profile=account_profile(state_dir,id,"omp",model_id)?;
-        private_file(&profile.join("models.yml"),config.as_bytes())?;
-        env.push(("PI_CODING_AGENT_DIR".into(),profile.to_string_lossy().into_owned()));
-        env.push(("MUTEKI_OMP_PROVIDER".into(),"muteki".into()));
-        env.push(("MUTEKI_OMP_MODEL".into(),model_id.to_owned()));
-        env.push(("OPENAI_BASE_URL".into(),base_url.to_owned()));
-        env.push(("OPENAI_API_KEY".into(),api_key.to_owned()));
-    } else if let Some(secret)=secret {
-        env.push(("OPENAI_API_KEY".into(),secret.to_owned()));
-    }
-    Ok(env)
-}
 
-fn not_wired(engine: &EngineDescriptor) -> RuntimeError {
-    RuntimeError::unsupported(format!(
-        "{} 的已登记凭据尚未接入原生会话；请改用本机宿主登录",
-        engine.identity.display_name
-    ))
-}
 
 pub fn account(store: &Store, id: &str) -> Option<Value> {
     store.get("credential_accounts", id).ok().flatten().or_else(|| {
@@ -803,167 +746,18 @@ pub async fn resolve(
     let secret = text(&row, "secret").or_else(|| file(base, "API_KEY"));
     let base_url = text(&row, "base_url").or_else(|| file(base, "BASE_URL"));
     let mut env: Vec<(String, String)> = Vec::new();
-    let mut set = |key: &str, value: String| env.push((key.to_owned(), value));
-    match name {
-        "pi" => {
-            env.extend(pi_account_env(store, state_dir, &id, &row, base, secret.as_deref(), base_url.as_deref(), model)?);
-        }
-        "omp" => {
-            env.extend(omp_account_env(store, state_dir, &id, &row, base, secret.as_deref(), base_url.as_deref(), model)?);
-        }
-        "claude" => match &secret {
-            Some(secret) => {
-                set("ANTHROPIC_API_KEY", secret.clone());
-                set("ANTHROPIC_AUTH_TOKEN", secret.clone());
-                if let Some(url) = &base_url {
-                    set("ANTHROPIC_BASE_URL", url.clone());
-                }
-            }
-            None => {
-                if let Some(token) = file(base, "CLAUDE_CODE_OAUTH_TOKEN") {
-                    set("CLAUDE_CODE_OAUTH_TOKEN", token);
-                }
-            }
-        },
-        "codex" => match &secret {
-            Some(secret) => {
-                set("OPENAI_API_KEY", secret.clone());
-                if let Some(url) = &base_url {
-                    set("OPENAI_BASE_URL", url.clone());
-                }
-            }
-            None => {
-                if let Some(home) = dir(base, "codex-home") {
-                    set("CODEX_HOME", home);
-                }
-            }
-        },
-        "cursor" => {
-            if let Some(secret) = secret.clone().or_else(|| file(base, "CURSOR_API_KEY")) {
-                set("CURSOR_API_KEY", secret);
-                if let Some(url) = &base_url {
-                    set("CURSOR_ENDPOINT", url.clone());
-                    set("CURSOR_BACKEND_URL", url.clone());
-                }
-            }
-        }
-        "grok" => match &secret {
-            Some(secret) => {
-                set("XAI_API_KEY", secret.clone());
-                if let Some(url) = &base_url {
-                    set("GROK_MODELS_BASE_URL", url.clone());
-                }
-            }
-            None => {
-                if let Some(home) = dir(base, "grok-home") {
-                    set("GROK_HOME", home);
-                }
-            }
-        },
-        "opencode" => {
-            if secret.is_some() || base_url.is_some() {
-                let api_key = secret.clone().unwrap_or_else(|| "muteki-keyless".to_owned());
-                set("OPENAI_API_KEY", api_key.clone());
-                set("OPENCODE_API_KEY", api_key);
-                let digest = Sha512::digest(model.unwrap_or("").as_bytes());
-                let root = state_dir.join("runtime-credentials").join(&id).join("opencode")
-                    .join(format!("{:x}", digest).chars().take(32).collect::<String>());
-                for sub in ["data", "config", "cache", "state"] {
-                    private_dir(&root.join(sub))?;
-                }
-                if let Some(base_url) = &base_url {
-                    set("OPENAI_BASE_URL", base_url.clone());
-                    let selected_model = account_model(model, &row, base, "");
-                    {
-                        let selected_model = selected_model.strip_prefix("muteki/").unwrap_or(&selected_model);
-                        let provider_name = text(&row, "provider")
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or_else(|| "Muteki 凭据中心".to_owned());
-                        let mut models = serde_json::Map::new();
-                        let imported_models = base.and_then(|dir| file(Some(dir), "MODELS.json"))
-                            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                            .unwrap_or(Value::Null);
-                        for entry in imported_models.as_array().into_iter().flatten()
-                            .chain(row["models"].as_array().into_iter().flatten()) {
-                            let id = entry.as_str().or_else(|| entry["id"].as_str()).unwrap_or("").trim();
-                            if !id.is_empty() {
-                                models.insert(id.to_owned(), json!({"name":entry["name"].as_str().unwrap_or(id)}));
-                            }
-                        }
-                        if !selected_model.is_empty() {
-                            models.insert(selected_model.to_owned(), json!({"name":selected_model}));
-                        }
-                        let mut config = json!({"$schema":"https://opencode.ai/config.json",
-                            "providers":{"muteki":{"package":"@opencode/ai/providers/openai-compatible",
-                                "name":provider_name,"env":["OPENCODE_API_KEY"],
-                                "settings":{"baseURL":base_url,"apiKey":"{env:OPENCODE_API_KEY}"},"models":models}}});
-                        if !selected_model.is_empty() {
-                            config["model"] = json!(format!("muteki/{selected_model}"));
-                        }
-                        set("OPENCODE_CONFIG_CONTENT", config.to_string());
-                        set("MUTEKI_OPENCODE_PROVIDER", "muteki".to_owned());
-                        set("MUTEKI_OPENCODE_MODEL", selected_model.to_owned());
-                        let config_dir = root.join("config").join("opencode");
-                        private_dir(&config_dir)?;
-                        let config_path = config_dir.join("opencode.json");
-                        private_file(&config_path, config.to_string().as_bytes())?;
-                        set("OPENCODE_CONFIG", config_path.to_string_lossy().into_owned());
-                    }
-                }
-                let root = root.to_string_lossy().into_owned();
-                set("XDG_DATA_HOME", format!("{root}/data"));
-                set("XDG_CONFIG_HOME", format!("{root}/config"));
-                set("XDG_CACHE_HOME", format!("{root}/cache"));
-                set("XDG_STATE_HOME", format!("{root}/state"));
-            }
-        }
-        "droid" => {
-            if base_url.is_some() {
-                return Err(RuntimeError::unsupported("Droid 凭据不支持自定义 API 端点；请使用 Factory API Key"));
-            }
-            if let Some(secret) = &secret {
-                set("FACTORY_API_KEY", secret.clone());
-            }
-        }
-        "kimi" => {
-            if let Some(secret) = &secret {
-                let selected = account_model(model, &row, base, "kimi-for-coding");
-                let selected = selected.strip_prefix("kimi-code/").unwrap_or(&selected);
-                let capabilities = pi_model_capabilities_with_catalog(store, &id, base, &row, selected)?;
-                let provider_type = if text(&row, "provider").as_deref() == Some("kimi") { "kimi" }
-                    else if base_url.is_some() { "openai" } else { "kimi" };
-                set("KIMI_MODEL_API_KEY", secret.clone());
-                if let Some(url) = &base_url { set("KIMI_MODEL_BASE_URL", url.clone()); }
-                set("KIMI_MODEL_NAME", selected.to_owned());
-                set("KIMI_MODEL_PROVIDER_TYPE", provider_type.to_owned());
-                if let Some(window)=capabilities["context_window"].as_u64() {
-                    set("KIMI_MODEL_MAX_CONTEXT_SIZE",window.to_string());
-                }
-                if provider_type == "openai"
-                    && let Some(tokens)=capabilities["max_output_tokens"].as_u64() {
-                    set("KIMI_MODEL_MAX_OUTPUT_SIZE",tokens.to_string());
-                }
-                let mut tags=vec!["tool_use"];
-                if capabilities["reasoning"] == true { tags.push("thinking"); }
-                if capabilities["input"].as_array().is_some_and(|inputs|inputs.iter().any(|v|v=="image")) { tags.push("image_in"); }
-                if capabilities["input"].as_array().is_some_and(|inputs|inputs.iter().any(|v|v=="video")) { tags.push("video_in"); }
-                if provider_type == "kimi" { tags.push("dynamically_loaded_tools"); }
-                set("KIMI_MODEL_CAPABILITIES",tags.join(","));
-                let profile=account_profile(state_dir,&id,"kimi",selected)?;
-                let mut config=String::new();
-                if let Some(window)=capabilities["context_window"].as_u64() {
-                    config.push_str(&format!("[loop_control]\ncompaction_trigger_ratio = 0.9\nreserved_context_size = {}\n\n",
-                        ((window as f64 * 0.10).round() as u64).max(16_384)));
-                }
-                config.push_str("[experimental]\nnotify_user = true\nsubagent_fork = true\nwait_for = true\ntower = false\n\"tool-select\" = true\n");
-                private_file(&profile.join("config.toml"),config.as_bytes())?;
-                set("KIMI_CODE_HOME",profile.to_string_lossy().into_owned());
-            } else if let Some(home) = dir(base, "kimi-home") {
-                set("KIMI_CODE_HOME", home);
-            }
-        }
-        _ => return Err(not_wired(engine)),
-    }
+    // The kernel engine is the only descriptor this build publishes, so the
+    // account projection is pi's own.
+    env.extend(pi_account_env(
+        store,
+        state_dir,
+        &id,
+        &row,
+        base,
+        secret.as_deref(),
+        base_url.as_deref(),
+        model,
+    )?);
     if env.is_empty() {
         return Err(RuntimeError::new(
             "credential.unavailable",

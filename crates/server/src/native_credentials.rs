@@ -378,38 +378,22 @@ pub async fn refresh_container(state: Arc<AppState>, id: &str, runtime_key: Stri
     let key = format!("native:container:{id}|{runtime_key}");
     let old = state.store.get("model_catalogs", &key).map_err(storage)?;
     let runtime_snapshot = state.store.get(crate::runtime_api::INSTANCES,&runtime_key).map_err(storage)?;
-    let result = if engine == "claude" {
-        let reference: Value = serde_json::from_str(include_str!("runs/worker_models.manual.json"))
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail":"Could not read reference catalog"}))))?;
-        Ok(reference["models"][engine].as_array().cloned().unwrap_or_default())
-    } else if engine == "codex" {
-        crate::runs::container_exec::run_container_codex_bundled_catalog().await
-    } else {
-        let settings = crate::settings_metadata::configuration(&state)
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail":"Could not read worker settings"}))))?;
-        if engine == "pi" {
-            crate::runs::container_exec::run_container_pi_catalog(&state, &id, &settings, None).await
-        } else {
-            crate::runs::container_exec::run_container_cli_catalog(&state, engine, &id, &settings).await
-        }
-    };
+    let settings = crate::settings_metadata::configuration(&state)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail":"Could not read worker settings"}))))?;
+    let result = crate::runs::container_exec::run_container_pi_catalog(&state, &id, &settings, None).await;
     if state.store.get("credential_accounts", account_id).map_err(storage)?.as_ref() != Some(&account) {
         return Err((StatusCode::CONFLICT, Json(json!({"detail":"Credential configuration changed during catalog refresh"}))));
     }
     let ok = result.is_ok();
-    let discovery_source = match engine {
-        "claude" => "claude_reference_catalog",
-        "codex" => "codex_cli_bundled",
-        _ => runtime_api::NATIVE_CATALOG_SOURCE,
-    };
+    let discovery_source = runtime_api::NATIVE_CATALOG_SOURCE;
     let (models, detail, code) = match result {
         Ok(models) => {
-            let detail = match engine {
-                "claude" => format!("Claude 参考目录共 {} 个模型；真实可用性以模型连通测试为准", models.len()),
-                "codex" => format!("从离线 Codex CLI 内置目录读到 {} 个模型；真实可用性以模型连通测试为准", models.len()),
-                _ => format!("从 {engine} 容器读到 {} 个模型", models.len()),
-            };
-            (models, detail, String::new())
+            let count = models.len();
+            (
+                models,
+                format!("从 {engine} 容器读到 {count} 个模型"),
+                String::new(),
+            )
         }
         Err(error) => (old.as_ref().and_then(|v| v["discovered_models"].as_array())
             .cloned().unwrap_or_default(), error.message, error.code.to_owned()),
@@ -528,18 +512,12 @@ async fn version(binary: &std::path::Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&raw).lines().next().unwrap_or("").trim().chars().take(80).collect())
 }
 
+/// The Agent CLI inside the Worker image. `pi` is installed on the image PATH,
+/// and it is the only engine this build can start.
 pub(crate) fn container_binary(engine: &str) -> &str {
     match engine {
-        "cursor" => "/home/kali/.local/bin/cursor-agent",
-        "omp" => "/home/kali/.local/bin/omp",
-        "grok" => "/home/kali/.grok/bin/grok",
-        "claude" => "claude",
-        "codex" => "codex",
         "pi" => "pi",
-        "kimi" => "kimi",
-        "opencode" => "opencode",
-        "droid" => "droid",
-        _ => engine,
+        other => other,
     }
 }
 

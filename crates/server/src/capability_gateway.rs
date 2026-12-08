@@ -844,7 +844,7 @@ fn protocol_headers(
 }
 
 
-fn format_catalog_tool(tool: &Value, engine: &str) -> Value {
+fn format_catalog_tool(tool: &Value) -> Value {
     let name = tool["name"].as_str().unwrap_or("");
     let schema = &tool["input_schema"];
     let mut description = tool["description"].as_str().unwrap_or("").to_owned();
@@ -852,13 +852,6 @@ fn format_catalog_tool(tool: &Value, engine: &str) -> Value {
         description.push_str("\n\n返回结构：structuredContent.receipt.state 是命令状态；completed 时业务结果在 structuredContent.receipt.output.result，SRC 记录正文在该结果的 payload。顶层没有 result 并不表示写入失败。先读取回执和输出；成功后使用查询工具回读，禁止为查找返回字段而再次提交写入。重试同一逻辑操作必须复用 idempotency_key。");
     } else {
         description.push_str("\n\n返回结构：查询业务结果在 structuredContent.result，失败信息在 structuredContent.error；先检查 structuredContent.ok。");
-    }
-    if (engine == "omp" || engine.starts_with("omp."))
-        && ["allOf", "anyOf", "oneOf"].iter().any(|key| schema.get(*key).is_some())
-    {
-        description.push_str("\n\nComplete input JSON Schema (including composite constraints):\n```json\n");
-        description.push_str(&schema.to_string());
-        description.push_str("\n```");
     }
     json!({"name": name, "description": description, "inputSchema": schema})
 }
@@ -1065,7 +1058,7 @@ async fn catalog_for_surface(s: &Arc<AppState>, grant: &Grant, surface: Option<&
                 && allowed.iter().any(|selected| selected == name)
                 && crate::control::visible_in_collab_list(s, &grant.owner, name)
             {
-                tools.push(format_catalog_tool(tool, &grant.engine));
+                tools.push(format_catalog_tool(tool));
             }
         }
     }
@@ -1079,7 +1072,7 @@ async fn catalog_for_surface(s: &Arc<AppState>, grant: &Grant, surface: Option<&
                     && allowed.iter().any(|selected| selected == name)
                     && (!publish_src_core_only || is_src_platform_core_tool(name))
                 {
-                    tools.push(format_catalog_tool(tool, &grant.engine));
+                    tools.push(format_catalog_tool(tool));
                 }
             }
         }
@@ -1390,7 +1383,7 @@ fn handle_platform_discover(
             true
         })
         .map(|row| {
-            let formatted = format_catalog_tool(&row, &grant.engine);
+            let formatted = format_catalog_tool(&row);
             let name = row["name"].as_str().unwrap_or("");
             json!({
                 "name": name,
@@ -1442,7 +1435,7 @@ async fn call_identified(s: &Arc<AppState>, grant: &Grant, token: &str, name: &s
                     && allowed.iter().any(|selected| selected == tool_name)
                     && crate::control::visible_in_collab_list(s, &grant.owner, tool_name)
                     && (target.is_empty() || target == tool_name)
-            }).map(|tool| format_catalog_tool(tool, &grant.engine)).collect();
+            }).map(|tool| format_catalog_tool(tool)).collect();
             return json!({"ok":true,"invocation_id":invocation,"result":{"tools":rows,"invoke_via":COLLAB_CALL_TOOL}});
         }
         if !capabilities::is_collab_tool(target) {
@@ -1626,7 +1619,7 @@ async fn dispatch_bound(s:&Arc<AppState>,grant:&Grant,token:&str,name:&str,argum
                         .is_some_and(|(_, adapter)| adapter.capabilities.image_input)
                 });
             return match s.computer.invoke(s, &grant.owner, turn_id, &invocation, name,
-                arguments, image_input, grant.engine == "droid").await {
+                arguments, image_input).await {
                 Ok(outcome) => {
                     if !outcome.is_error && name != "chat_computer_js_reset"
                         && arguments.get("completion_summary").is_none()
