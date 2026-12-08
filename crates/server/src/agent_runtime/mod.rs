@@ -16,14 +16,13 @@ mod claude_plan_tests;
 pub mod descriptors;
 pub mod host_login;
 pub mod ledger;
-pub mod native_drivers;
 pub mod pool;
 pub mod translate;
 pub mod version_check;
 pub mod version_policy;
 
 pub use descriptors::{
-    AdapterDescriptor, AgentCapabilities, CustomTransport, EngineDescriptor, NativeTransport,
+    AdapterDescriptor, AgentCapabilities, EngineDescriptor, NativeTransport,
 };
 pub use pool::{Pool, Session, StartRequest};
 

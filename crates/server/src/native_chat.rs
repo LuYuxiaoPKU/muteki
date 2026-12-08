@@ -199,7 +199,14 @@ fn now() -> String {
 /// turn is submitted. Other descriptors may describe an upstream plan mode,
 /// but this transport cannot yet honor it.
 pub(crate) fn confirmed_plan_adapter(adapter_id: &str) -> bool {
-    matches!(adapter_id, "claude.sdk" | "cursor.sdk" | "opencode.server" | "codex.app_server") || matches!(pool::transport(adapter_id),Ok((_,_,crate::agent_runtime::descriptors::NativeTransport::Acp{..})))
+    // Descriptor-driven in the pi-only build: an adapter can confirm a selected
+    // interaction mode before a turn is submitted only if it declares a plan mode
+    // at all. `pi.rpc` declares `plan_mode: false`, so a `plan` turn is refused
+    // with `conversation.interaction_mode_unsupported` rather than silently run
+    // as an ordinary turn. Upstream hard-coded the per-adapter list here; reading
+    // it from the descriptor keeps the two from drifting apart.
+    crate::agent_runtime::descriptors::for_adapter(adapter_id)
+        .is_some_and(|(_, adapter)| adapter.capabilities.plan_mode)
 }
 
 fn default_acp_effort(s: &AppState, plan: &TurnPlan) -> Option<String> {
@@ -3437,36 +3444,71 @@ mod tests {
         assert!(!is_native(&json!({"adapter_id":"openai"})));
         assert!(!is_native(&json!({"adapter_id":"codex-http"})));
         assert!(!is_native(&json!({})));
-        assert!(is_native(&json!({"adapter_id":"codex.app_server"})));
-        assert!(is_native(&json!({"adapter_id":"kimi.acp"})));
+        // The kernel engine, by id or by adapter id.
+        assert!(is_native(&json!({"adapter_id":"pi.rpc"})));
+        assert!(is_native(&json!({"adapter_id":"pi"})));
+        // Removed engines have no descriptor, so no route can revive them.
+        for adapter in [
+            "codex.app_server", "claude.sdk", "cursor.sdk", "cursor.acp", "kimi.acp",
+            "grok.acp", "opencode.server", "omp.acp", "droid.rpc", "agy.acp",
+        ] {
+            assert!(!is_native(&json!({"adapter_id": adapter})), "{adapter}");
+        }
     }
 
     #[test]
     fn a_plan_refuses_what_the_adapter_cannot_honor() {
-        assert_eq!(plan(&json!({"adapter_id":"cursor.sdk","access_mode":"supervised"})).unwrap_err().code, "capability.unsupported");
-        assert_eq!(plan(&json!({"adapter_id":"codex.app_server","interaction_mode":"plan"})).unwrap().interaction_mode, "plan");
-        assert_eq!(plan(&json!({"adapter_id":"pi.rpc","interaction_mode":"plan"})).unwrap_err().code, "conversation.interaction_mode_unsupported");
-        assert_eq!(plan(&json!({"adapter_id":"claude.sdk","interaction_mode":"plan"})).unwrap().interaction_mode, "plan");
-        assert_eq!(plan(&json!({"adapter_id":"cursor.sdk","access_mode":"full-access","interaction_mode":"plan"})).unwrap().interaction_mode, "plan");
-        assert_eq!(plan(&json!({"adapter_id":"cursor.sdk","access_mode":"auto","interaction_mode":"plan"})).unwrap().interaction_mode, "plan");
-        assert_eq!(plan(&json!({"adapter_id":"opencode.server","interaction_mode":"plan"})).unwrap().interaction_mode, "plan");
-        let plan = plan(&json!({"adapter_id":"codex","model":"gpt-5","effort":"high"})).unwrap();
-        assert_eq!(plan.adapter_id, "codex.app_server");
+        // pi.rpc declares no plan interaction mode, so asking for one is refused
+        // instead of being run as an ordinary turn.
+        assert_eq!(
+            plan(&json!({"adapter_id":"pi.rpc","interaction_mode":"plan"})).unwrap_err().code,
+            "conversation.interaction_mode_unsupported"
+        );
+        assert_eq!(
+            plan(&json!({"adapter_id":"pi","interaction_mode":"sideways"})).unwrap_err().code,
+            "conversation.interaction_mode_invalid"
+        );
+        assert_eq!(
+            plan(&json!({"adapter_id":"pi","access_mode":"yolo"})).unwrap_err().code,
+            "runtime.access_mode_invalid"
+        );
+        // A bare engine id selects the kernel adapter, and the declared access
+        // modes are honored as given.
+        let plan = plan(&json!({"adapter_id":"pi","model":"glm-5","effort":"high","access_mode":"supervised"})).unwrap();
+        assert_eq!(plan.adapter_id, "pi.rpc");
         assert_eq!(plan.instance_id, "default");
+        assert_eq!(plan.model.as_deref(), Some("glm-5"));
         assert_eq!(plan.effort.as_deref(), Some("high"));
+        assert_eq!(plan.access_mode, "supervised");
+        // A removed engine is not a runtime at all.
+        assert!(super::plan(&json!({"adapter_id":"codex"})).is_err());
     }
 
     #[test]
     fn a_retry_rewinds_natively_only_within_the_same_lineage() {
-        let mut plan = plan(&json!({"adapter_id":"claude.sdk"})).unwrap();
-        let v = json!({"native_session":{"lineage_id":"L1","adapter_id":plan.adapter_id}});
+        // pi.rpc can rewind only when the session itself reports native rewind.
+        let mut plan = plan(&json!({"adapter_id":"pi.rpc"})).unwrap();
+        let v = json!({"native_session":{"lineage_id":"L1","adapter_id":plan.adapter_id,
+            "capabilities":{"native_rewind":true}}});
         plan.replacement(&v, &json!({"native_checkpoint_id":"cp","native_lineage_id":"L1"}));
         assert_eq!(plan.history, History::Rewind { checkpoint_id: "cp".into() });
         plan.replacement(&v, &json!({"native_checkpoint_id":"cp","native_lineage_id":"L0"}));
         assert_eq!(plan.history, History::Rebuild);
-        let mut codex = super::plan(&json!({"adapter_id":"codex.app_server"})).unwrap();
-        codex.replacement(&json!({"native_session":{"lineage_id":"L1","adapter_id":"codex.app_server"}}), &json!({"native_checkpoint_id":"cp","native_lineage_id":"L1"}));
-        assert_eq!(codex.history, History::Rebuild);
+        // Without the session's own report the retry rebuilds rather than rewinds.
+        let mut unreported = super::plan(&json!({"adapter_id":"pi.rpc"})).unwrap();
+        unreported.replacement(
+            &json!({"native_session":{"lineage_id":"L1","adapter_id":"pi.rpc"}}),
+            &json!({"native_checkpoint_id":"cp","native_lineage_id":"L1"}),
+        );
+        assert_eq!(unreported.history, History::Rebuild);
+        // A checkpoint from another session's lineage always rebuilds.
+        let mut foreign = super::plan(&json!({"adapter_id":"pi.rpc"})).unwrap();
+        foreign.replacement(
+            &json!({"native_session":{"lineage_id":"L2","adapter_id":"pi.rpc",
+                "capabilities":{"native_rewind":true}}}),
+            &json!({"native_checkpoint_id":"cp","native_lineage_id":"L1"}),
+        );
+        assert_eq!(foreign.history, History::Rebuild);
     }
 
     #[test]
@@ -3488,32 +3530,32 @@ mod tests {
 
     #[test]
     fn the_matrix_reflects_declared_and_adapter_capabilities() {
-        let v = json!({"runtime":{"adapter_id":"claude.sdk","instance_id":"default"},"native_session":{"epoch":"e1","open":true,"adapter_id":"claude.sdk","generation":2}});
-        let (claude, rewind) = connection("e1", &v).unwrap();
-        assert_eq!(claude["connected"], true);
-        let level = |key: &str| claude["matrix"]["rows"].as_array().unwrap().iter().find(|row| row["key"] == key).unwrap()["level"].clone();
+        let v = json!({"runtime":{"adapter_id":"pi.rpc","instance_id":"default"},"native_session":{"epoch":"e1","open":true,"adapter_id":"pi.rpc","generation":2}});
+        let (pi, rewind) = connection("e1", &v).unwrap();
+        assert_eq!(pi["connected"], true);
+        let level = |key: &str| pi["matrix"]["rows"].as_array().unwrap().iter().find(|row| row["key"] == key).unwrap()["level"].clone();
         assert_eq!(level("steer"), "supported");
-        assert_eq!(level("rewind"), "supported");
-        assert_eq!(rewind["rewind_level"], "supported");
-        let (stale, _) = connection("e2", &v).unwrap();
-        assert_eq!(stale["connected"], false);
-        let kimi = json!({"runtime":{"adapter_id":"kimi.acp"}});
-        let (connection, rewind) = super::connection("e1", &kimi).unwrap();
-        let level = |key: &str| connection["matrix"]["rows"].as_array().unwrap().iter().find(|row| row["key"] == key).unwrap()["level"].clone();
-        assert_eq!(level("steer"), "unsupported");
+        assert_eq!(level("approval"), "supported");
+        assert_eq!(level("user_input"), "supported");
+        assert_eq!(level("plan"), "unsupported");
+        assert_eq!(level("rewind"), "limited");
+        assert_eq!(level("native_history"), "supported");
         assert_eq!(rewind["rewind_level"], "limited");
         assert_eq!(rewind["invocable"], true);
-        for (adapter, expected) in [
-            ("droid.rpc", [("approval", "supported"), ("user_input", "supported"), ("steer", "supported"), ("plan", "unsupported")]),
-            ("cursor.sdk", [("approval", "unsupported"), ("user_input", "unsupported"), ("steer", "supported"), ("plan", "supported")]),
-        ] {
-            let (connection, _) = super::connection("e1", &json!({"runtime":{"adapter_id":adapter}})).unwrap();
-            for (key, want) in expected {
-                let row = connection["matrix"]["rows"].as_array().unwrap().iter().find(|row| row["key"] == key).unwrap();
-                assert_eq!(row["level"], want, "{adapter} {key}");
-            }
+        // A session opened by an earlier process is reported closed, not connected.
+        let (stale, _) = connection("e2", &v).unwrap();
+        assert_eq!(stale["connected"], false);
+        assert_eq!(stale["session_state"], "closed");
+        // A bare engine id resolves to the kernel adapter.
+        let (by_engine, _) = super::connection("e1", &json!({"runtime":{"adapter_id":"pi"}})).unwrap();
+        assert_eq!(by_engine["matrix"]["adapter_id"], "pi.rpc");
+        // Adapters this build does not have produce no matrix at all.
+        for adapter in ["openai", "codex.app_server", "claude.sdk", "kimi.acp", "cursor.sdk"] {
+            assert!(
+                super::connection("e1", &json!({"runtime":{"adapter_id":adapter}})).is_none(),
+                "{adapter}"
+            );
         }
-        assert!(super::connection("e1", &json!({"runtime":{"adapter_id":"openai"}})).is_none());
     }
 
     #[test]

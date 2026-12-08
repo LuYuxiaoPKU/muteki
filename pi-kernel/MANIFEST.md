@@ -98,11 +98,88 @@ back after a merge.
 
 ## X · Deletions
 
-See `pi-kernel/deletions.txt` (the machine-readable list consumed by
-`scripts/replay-deletions.sh`) and the notes below.
+The machine-readable list is `pi-kernel/deletions.txt`; `scripts/replay-deletions.sh`
+re-applies it after `git merge upstream/main`. Each group below says what it was
+and why nothing in a pi-only build can reach it.
 
-*(This section is filled in as each deletion lands; the list file is the
-authority.)*
+### X1 — Muteki-owned native drivers (13,135 lines)
+
+- **kind** delete · **replay** `replay-deletions.sh` (directory + module root)
+- **paths**
+
+  | file | lines |
+  |---|---|
+  | `agent_runtime/native_drivers.rs` | 2160 |
+  | `agent_runtime/native_drivers/agy.rs` | 4105 |
+  | `agent_runtime/native_drivers/agy_children.rs` | 1277 |
+  | `agent_runtime/native_drivers/cursor_sdk.rs` | 2203 |
+  | `agent_runtime/native_drivers/droid_events.rs` | 189 |
+  | `agent_runtime/native_drivers/kimi.rs` | 1492 |
+  | `agent_runtime/native_drivers/live_controls.rs` | 294 |
+  | `agent_runtime/native_drivers/omp_events.rs` | 288 |
+  | `agent_runtime/native_drivers/opencode.rs` | 697 |
+  | `agent_runtime/native_drivers/opencode_session.rs` | 590 |
+
+- **why** These are the "other agents' entry points" in their most literal form:
+  per-engine transports that Muteki wrote itself, one dialect each. In a build
+  whose descriptor table has one entry and whose only transport is
+  `NativeTransport::Provider(ProviderKind::Pi)`, not one of them is reachable.
+  Leaving them would mean every upstream merge has to be reconciled against a
+  dialect this build cannot dispatch to.
+- **what replaced them** `NativeTransport` is a single-variant enum
+  (`Provider(ProviderKind)`); `pool::transport` resolves `pi.rpc` and refuses
+  everything else with a typed error; `catalog::list` goes through
+  `agent::list_models(ProviderKind::Pi, ..)`; the per-engine catalog parsers in
+  `catalog.rs` now return `unsupported` for any parser name, because no
+  descriptor in this build names one.
+
+### X2 — `packages/cursor-sdk-worker` (1,486 lines)
+
+- **kind** delete · **replay** `replay-deletions.sh`
+- **why** A Node shim around the Cursor SDK, spawned by `native_drivers/cursor_sdk.rs`.
+  With both gone, nothing references it. Removing it also removes the npm
+  install step, the bundling step and the packaging copy from:
+  `.github/workflows/build-packages.yml`, `scripts/build-steps.mjs`,
+  `scripts/dev.mjs`, `scripts/package-web.mjs`, `scripts/package-macos.mjs`.
+- **consequence for CI** a merged-back upstream copy fails at `npm --prefix
+  packages/cursor-sdk-worker ci` only if the workflow edit is lost too; the
+  script edits are part of the same commit.
+
+### X3 — Engine-specific worker bootstrap assets (4 files)
+
+- **kind** delete · **replay** `replay-deletions.sh`
+- **paths** `docker/worker/offline_acp_bridge.py`,
+  `docker/worker/omp_offline_config.yml`, `docker/worker/kimi_offline_agent.md`,
+  `docker/worker/grok_offline_agent.md`
+- **why** Each is copied into the worker image so one removed engine can boot
+  without network. `docker/worker/engines.json`, `worker-common/engines.json`,
+  `minimum_versions.json` and `Dockerfile` are edited in the same commit to
+  describe one engine; `scripts/verify_worker_image.sh` no longer requires the
+  files. The `Dockerfile` block that looked these names up in `engines.json`
+  would raise `StopIteration` against the trimmed table, so it is removed too.
+
+### X4 — Per-engine code paths inside surviving files
+
+- **kind** edit · **replay** manual, small and local
+- **what** `match` arms, tables and helper branches keyed on engine or adapter
+  id, converted to the pi arm plus a default:
+
+  | file | what collapsed |
+  |---|---|
+  | `agent_runtime/catalog.rs` | one catalog reader per engine → `agent::list_models(Pi)`; every named parser now answers `unsupported` |
+  | `agent_runtime/pool.rs` | transport match to `Provider`; `provider_of` returns the single provider; `acp_agent_id` always `None` |
+  | `agent_runtime/version_policy.rs` | `BASELINE_SPECS` → pi only (`baseline_version()` indexes by engine and would panic otherwise) |
+  | `agent_runtime/host_login.rs` | dropped the Cursor-SDK auth-file read |
+  | `host_import.rs` | per-engine import plans → one typed refusal (pi needs no host login) |
+  | `native_operations.rs` | operation table → pi only; the OpenCode manual-compaction branch removed |
+  | `composer.rs` | project skill roots → pi + `.agents/skills` |
+  | `runtime_guardian.rs` | removed `owns_tcp_listener` / `verified_member` (only the AGY driver used them) |
+  | `runs/container_exec.rs`, `docker/*/engines.json`, `docker/*/minimum_versions.json` | engine lists → pi only |
+
+- **why one choke point where possible** `host_import::import` is the single
+  entry for all three host-login import callers (two routes and one settings
+  command). Refusing there means a stale frontend or a merged-back route cannot
+  re-enter a removed engine's import path.
 
 ---
 
@@ -121,8 +198,18 @@ authority.)*
 - **consequence** `agent::pi` still ships next to `agent::claude` etc. Nothing
   can select the others: no descriptor, no adapter id, no binary resolution.
 
-### N2 — Per-engine dead code in `agent_runtime/native_drivers`
+### N2 — Per-engine dead code that stays
 
-See the X section. Where a driver module could not be removed without rewriting
-an unrelated subsystem, it stays and is marked *gated* rather than *deleted*.
+Everything reachable was either deleted (X1–X3) or collapsed to the pi arm (X4).
+What remains engine-shaped is deliberately left alone:
+
+- `vendor/upstream-tcode` (see N1) — a third upstream, not ours to reshape.
+- `descriptors.json` fields the pi adapter does not use (`legacy_aliases`,
+  `scoped_model_catalog_probe`, …) — they are part of the published descriptor
+  contract that the frontend and `runtime_api` read generically. Trimming the
+  schema would be a frontend change for no behavioural gain.
+- Frontend engine word lists (`apps/frontend/lib/workers.ts`, the logo map) —
+  they are keyed lookups with a fallback; the data they index comes from the
+  descriptor API, which now publishes one engine.
+
 Unreachable code is acceptable; an inconsistent half-removal is not.

@@ -13,12 +13,10 @@ use super::{
     RuntimeError,
     access::{self, AccessPlan},
     binaries,
-    descriptors::{self, AdapterDescriptor, CustomTransport, EngineDescriptor, NativeTransport},
-    native_drivers,
+    descriptors::{self, AdapterDescriptor, EngineDescriptor, NativeTransport},
 };
 use agent::{
-    AcpAgent, AcpLaunch, AgentError, AgentEvent, LaunchEnv, ProviderKind, ResumeCursor,
-    SessionCommand, SessionOptions,
+    AgentError, AgentEvent, LaunchEnv, ProviderKind, ResumeCursor, SessionCommand, SessionOptions,
 };
 use serde_json::{Value, json};
 use smol::channel::{Receiver, Sender};
@@ -87,7 +85,6 @@ pub struct Session {
     pub binary_source: &'static str,
     pub started_at: String,
     pub application_instructions: Option<Value>,
-    _droid_mcp_bridge: Option<native_drivers::DroidMcpBridge>,
     pi_files: Option<Mutex<PiFileIndex>>,
     commands: Sender<SessionCommand>,
     controls: Mutex<HashMap<String,tokio::sync::oneshot::Sender<Result<Value,RuntimeError>>>>,
@@ -130,7 +127,7 @@ impl PiFileIndex {
 impl Session {
     /// Check a steer before removing its draft or queue entry.
     pub fn validate_steer_attachments(&self, attachments: &[agent::Attachment]) -> Result<(), RuntimeError> {
-        if matches!(self.adapter_id.as_str(), "pi.rpc" | "omp.rpc_v2")
+        if self.adapter_id == "pi.rpc"
             && attachments.iter().any(|attachment| attachment.workspace_file().is_some()) {
             return Err(RuntimeError::new("conversation.attachment_steer_unsupported", "此 RPC 的引导通道只支持文字和图片，请将普通文件排入下一轮。"));
         }
@@ -151,7 +148,7 @@ impl Session {
                 index.pending_turns += 1;
                 return Ok(());
             }
-            if matches!(self.adapter_id.as_str(), "pi.rpc" | "omp.rpc_v2")
+            if self.adapter_id == "pi.rpc"
                 && attachments.iter().any(|attachment| attachment.workspace_file().is_some()) {
                 return Err(RuntimeError::new("conversation.attachment_unavailable", "此会话没有可读取工作区附件的工具。"));
             }
@@ -401,13 +398,6 @@ impl Pool {
                 ),
             ));
         }
-        if request.adapter_id.starts_with("omp.") && !request.mcp_servers.is_empty() {
-            let guidance = "OMP MCP tool guidance: xd:// paths are virtual tool devices, not shell files. Read their docs with the native read tool and invoke them with the native write tool or eval tool.write; never use bash cp or shell redirection for xd://. In eval, read MCP JSON from result.details.xdev.inner.structuredContent (or result.details.structuredContent for a direct call). Queries return structuredContent.result. Commands return structuredContent.receipt: check receipt.state, then read receipt.output.result (SRC record body is its payload). A missing top-level result is normal for commands, not a reason to invoke again. Inspect the returned object's keys and receipt in the same eval call. Rendered result.text may be truncated and must not be parsed as complete JSON. Print only the requested fields from the structured object. If a tool has already returned a successful durable receipt, query that result rather than repeating the mutation. Retry the same logical mutation only with the same idempotency_key. For composite argument constraints, the tool description includes the complete original JSON Schema.";
-            request.instructions = Some(match request.instructions.take() {
-                Some(instructions) if !instructions.is_empty() => format!("{instructions}\n\n{guidance}"),
-                _ => guidance.to_owned(),
-            });
-        }
         let is_worker_or_probe = request.thread_id.starts_with("probe:")
             || request.thread_id.starts_with("worker:")
             || matches!(request.access_mode.as_str(), "probe" | "worker");
@@ -416,23 +406,8 @@ impl Pool {
             adapter,
             native,
             provider,
-            mut access,
-        } = if is_worker_or_probe && matches!(request.adapter_id.as_str(), "omp.rpc_v2" | "omp.rpc") {
-            let (engine, adapter, native) = transport(&request.adapter_id)?;
-            Admitted {
-                engine,
-                adapter,
-                native,
-                provider: provider_of(native),
-                access: AccessPlan {
-                    mode: access::SUPERVISED.to_owned(),
-                    selections: Vec::new(),
-                    auto_allow: access::AutoAllow::default(),
-                },
-            }
-        } else {
-            admit(&request.adapter_id, &request.access_mode)?
-        };
+            access,
+        } = admit(&request.adapter_id, &request.access_mode)?;
         let pi_files = if !is_worker_or_probe
             && adapter.adapter_id == "pi.rpc"
             && !request.extra_args.iter().any(|arg| arg == "--no-tools") {
@@ -450,44 +425,19 @@ impl Pool {
             request.extra_args.extend(["--extension".to_owned(), extension.to_string_lossy().into_owned()]);
             Some(Mutex::new(PiFileIndex { directory, pending_turns: 0, published: false }))
         } else { None };
-        if adapter.adapter_id == "claude.sdk" && request.access_mode.trim().is_empty() {
-            if let Some((_,mode)) = request.env.iter().rev().find(|(key,_)|key == "MUTEKI_CLAUDE_PERMISSION_MODE") {
-                access.selections.retain(|selection|selection.id != "permissionMode");
-                access.selections.push(agent::OptionSelection {id:"permissionMode".into(),value:json!(mode)});
-            }
-        }
-        if matches!(adapter.adapter_id.as_str(),"kimi.local_server"|"kimi.acp") {
-            native_drivers::validate_kimi_access_mode(&adapter.adapter_id, &access.mode, &request.cwd)?;
-        }
-        let attached = matches!(adapter.adapter_id.as_str(),"opencode.server" | "kimi.local_server")
-            && request.env.iter().rev().find(|(key,_)|key == "MUTEKI_ADAPTER_ENDPOINT").is_some_and(|(_,value)|!value.is_empty());
-        let is_cursor_sdk = matches!(native, NativeTransport::Custom(CustomTransport::CursorSdk));
-        let binary = if attached {
-            binaries::Resolved {
-                path: request.binary_override.clone().unwrap_or_default(),
-                source: "external-service",
-            }
-        } else if is_cursor_sdk {
-            let probe = native_drivers::probe_cursor_sdk(request.binary_override.as_deref()).await?;
-            binaries::Resolved {
-                path: probe.node_path,
-                source: probe.node_source,
-            }
-        } else {
-            binaries::resolve(engine, request.binary_override.as_deref()).await?
-        };
-        if !attached && !request.env.iter().any(|(key, _)| key == "PATH") {
+        // pi-only build: one engine, one binary, one transport. Every
+        // per-engine preamble upstream needed here (Claude's permission-mode
+        // env, Kimi's access validation, the OpenCode/Kimi external-service
+        // endpoint, the Cursor SDK Node probe) is gone with its engine.
+        //
+        // `binaries::resolve` puts the kernel-owned runtime
+        // (`pi-kernel/pi-home/bin/pi`) ahead of any installed `pi`.
+        let binary = binaries::resolve(engine, request.binary_override.as_deref()).await?;
+        if !request.env.iter().any(|(key, _)| key == "PATH") {
             request.env.push(("PATH".into(), binaries::launch_path(&binary.path)?));
         }
         let (native_model, model_selections) = match request.model.as_deref() {
-            Some(model)
-                if matches!(
-                    native,
-                    NativeTransport::Provider(ProviderKind::Cursor | ProviderKind::Grok)
-                        | NativeTransport::Acp { agent_id: "cursor", .. }
-                        | NativeTransport::Custom(CustomTransport::CursorSdk)
-                ) =>
-            {
+            Some(model) if model.contains(['[', ']']) => {
                 let (model, selections) = super::catalog::configured_model_selection(model)?;
                 (Some(model), selections)
             }
@@ -497,184 +447,41 @@ impl Pool {
         if let Some(previous) = previous {
             previous.shutdown_and_wait(SHUTDOWN_GRACE).await;
         }
-        let mut droid_mcp_bridge = None;
-        let handle = match native {
-            NativeTransport::Custom(CustomTransport::DroidRpc) => {
-                native_drivers::start_droid_rpc(
-                    &binary.path,
-                    &request.cwd,
-                    request.model.clone(),
-                    &access,
-                    &request.env,
-                    &request.extra_args,
-                    request.resume.clone(),
-                    request.instructions.clone(),
-                    &request.mcp_servers,
-                )
-                .await?
+        let handle = {
+            // The kernel engine's only transport: the tcode pi adapter
+            // (`pi --mode rpc`, persistent JSONL on stdio).
+            let NativeTransport::Provider(provider) = native;
+            if provider != ProviderKind::Pi {
+                return Err(RuntimeError::unsupported(
+                    "this build runs the pi engine only",
+                ));
             }
-            NativeTransport::Custom(CustomTransport::KimiLocalServer) => {
-                native_drivers::start_kimi_local_server(
-                    &binary.path,
-                    &request.cwd,
-                    request.model.clone(),
-                    &access,
-                    &request.env,
-                    request.home.as_deref(),
-                    &request.extra_args,
-                    request.resume.clone(),
-                )
-                .await?
-            }
-            NativeTransport::Custom(CustomTransport::OmpRpcV2) => {
-                native_drivers::start_omp_rpc_v2(
-                    &binary.path,
-                    &request.cwd,
-                    request.model.clone(),
-                    &request.env,
-                    &request.extra_args,
-                    request.resume.clone(),
-                    request.instructions.clone(),
-                    request.mcp_servers.clone(),
-                )
-                .await?
-            }
-            NativeTransport::Custom(CustomTransport::OpenCodeV2) => {
-                native_drivers::start_opencode_v2(
-                    &binary.path,
-                    &request.cwd,
-                    request.model.clone(),
-                    &access,
-                    &request.env,
-                    &request.extra_args,
-                    request.resume.clone(),
-                    request.instructions.clone(),
-                    request.mcp_servers.clone(),
-                )
-                .await?
-            }
-            NativeTransport::Custom(CustomTransport::CursorSdk) => {
-                let mut selections = access.selections.clone();
-                selections.extend(model_selections.iter().cloned());
-                native_drivers::start_cursor_sdk(
-                    &request.thread_id,
-                    &request.cwd,
-                    native_model.clone(),
-                    &selections,
-                    &access.mode,
-                    &request.credential_id,
-                    &request.env,
-                    request.home.as_deref(),
-                    request.binary_override.as_deref(),
-                    request.resume.clone(),
-                    &request.mcp_servers,
-                    &request.extra_roots,
-                )
-                .await?
-            }
-            NativeTransport::Acp { agent_id, args } => {
-                let mut acp_args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-                let mut acp_model = native_model.clone();
-                if agent_id == "cursor" {
-                    let endpoint = request.env.iter().rev().find(|(key, _)| key == "CURSOR_ENDPOINT")
-                        .map(|(_, value)| value.clone()).or_else(|| std::env::var("CURSOR_ENDPOINT").ok());
-                    if let Some(endpoint) = endpoint.filter(|value| !value.trim().is_empty()) {
-                        acp_args.splice(0..0, ["--endpoint".into(), endpoint]);
-                    }
-                }
-                if agent_id == "omp" {
-                    if let (Some((_, provider)), Some((_, model))) = (
-                        request.env.iter().rev().find(|(key, _)| key == "MUTEKI_OMP_PROVIDER"),
-                        request.env.iter().rev().find(|(key, _)| key == "MUTEKI_OMP_MODEL"),
-                    ) {
-                        let selected = request.model.as_deref().unwrap_or(model);
-                        let native_model = selected.strip_prefix(&format!("{provider}/")).unwrap_or(selected);
-                        acp_args.splice(0..0, ["--provider".into(), provider.clone(), "--model".into(), native_model.into()]);
-                        acp_model = Some(format!("{provider}/{native_model}"));
-                    }
-                }
-                if agent_id=="omp" {
-                    let approval=match access.mode.as_str(){"supervised"=>"always-ask","auto-accept-edits"=>"write","full-access"=>"yolo",_=>return Err(RuntimeError::unsupported("OMP ACP has no native auto approval policy"))};
-                    acp_args.splice(0..0,["--approval-mode".into(),approval.into()]);
-                    if let Some(instructions)=&request.instructions{acp_args.insert(0,format!("--append-system-prompt={instructions}"));}
-                }
-                if agent_id=="devin" && let Some(model)=&request.model{acp_args.extend(["--model".into(),model.clone()]);}
-                if agent_id == "droid" && let Some(instructions) = &request.instructions {
-                    acp_args.extend(["--append-system-prompt".into(), instructions.clone()]);
-                }
-                let mut mcp_servers = request.mcp_servers.clone();
-                let mut launch_env = request.env.clone();
-                if agent_id == "droid" && !mcp_servers.is_empty() {
-                    let bridge = native_drivers::shape_droid_mcp(&mcp_servers)?;
-                    launch_env.push(("MUTEKI_ACP_STDIO_MCP".into(),serde_json::to_string(&bridge.servers)
-                        .map_err(|error|RuntimeError::new("runtime.mcp_config_invalid",error.to_string()))?));
-                    mcp_servers.clear();
-                    droid_mcp_bridge = Some(bridge);
-                }
-                let acp = Some(AcpAgent {
-                    id: agent_id.to_owned(),
-                    name: engine.identity.display_name.clone(),
-                    launch: AcpLaunch::Custom {
-                        command: binary.path.to_string_lossy().into_owned(),
-                        args: acp_args.drain(..).collect(),
-                        env: Vec::new(),
-                    },
+            let mut option_selections: Vec<_> = access.selections.iter().chain(&model_selections).cloned().collect();
+            if !request.extra_roots.is_empty() {
+                option_selections.push(agent::OptionSelection {
+                    id: agent::WRITABLE_ROOTS_SELECTION.into(),
+                    value: json!(request.extra_roots),
                 });
-                let mut selections=access.selections.clone();
-                selections.extend(model_selections.iter().cloned());
-                selections.push(agent::OptionSelection{id:"muteki:access_mode".into(),value:json!(access.mode)});
-                let options = SessionOptions {
-                    cwd: request.cwd.clone(),
-                    model: acp_model,
-                    resume: request.resume.clone().map(ResumeCursor),
-                    fork: request.fork,
-                    binary_path: None,
-                    option_selections: selections,
-                    mcp_servers,
-                    launch_env: LaunchEnv {
-                        env: launch_env,
-                        home: request.home.clone(),
-                    },
-                    extra_args: request.extra_args.clone(),
-                    acp,
-                    instructions: if agent_id == "agy" { request.instructions.clone() } else { None },
-                };
-                if agent_id == "agy" {
-                    native_drivers::start_agy_acp(options).await?
-                } else {
-                    agent::start_session(provider, options)
-                        .await
-                        .map_err(|error| start_error(&adapter.adapter_id, error))?
-                }
             }
-            NativeTransport::Provider(_) => {
-                let mut option_selections: Vec<_> = access.selections.iter().chain(&model_selections).cloned().collect();
-                if !request.extra_roots.is_empty() {
-                    option_selections.push(agent::OptionSelection {
-                        id: agent::WRITABLE_ROOTS_SELECTION.into(),
-                        value: json!(request.extra_roots),
-                    });
-                }
-                let options = SessionOptions {
-                    cwd: request.cwd.clone(),
-                    model: native_model.clone(),
-                    resume: request.resume.clone().map(ResumeCursor),
-                    fork: request.fork,
-                    binary_path: Some(binary.path.clone()),
-                    option_selections,
-                    mcp_servers: request.mcp_servers.clone(),
-                    launch_env: LaunchEnv {
-                        env: request.env.clone(),
-                        home: request.home.clone(),
-                    },
-                    extra_args: request.extra_args.clone(),
-                    acp: None,
-                    instructions: if instruction_channel(&adapter.adapter_id) == "mcp_server_instructions" { None } else { request.instructions.clone() },
-                };
-                agent::start_session(provider, options)
-                    .await
-                    .map_err(|error| start_error(&adapter.adapter_id, error))?
-            }
+            let options = SessionOptions {
+                cwd: request.cwd.clone(),
+                model: native_model.clone(),
+                resume: request.resume.clone().map(ResumeCursor),
+                fork: request.fork,
+                binary_path: Some(binary.path.clone()),
+                option_selections,
+                mcp_servers: request.mcp_servers.clone(),
+                launch_env: LaunchEnv {
+                    env: request.env.clone(),
+                    home: request.home.clone(),
+                },
+                extra_args: request.extra_args.clone(),
+                acp: None,
+                instructions: if instruction_channel(&adapter.adapter_id) == "mcp_server_instructions" { None } else { request.instructions.clone() },
+            };
+            agent::start_session(provider, options)
+                .await
+                .map_err(|error| start_error(&adapter.adapter_id, error))?
         };
         let session = Arc::new(Session {
             thread_id: request.thread_id.clone(),
@@ -686,10 +493,7 @@ impl Pool {
                 request.instance_id.clone()
             },
             provider,
-            acp_agent_id: match native {
-                NativeTransport::Acp { agent_id, .. } => Some(agent_id.to_owned()),
-                NativeTransport::Provider(_) | NativeTransport::Custom(_) => None,
-            },
+            acp_agent_id: None,
             model: request.model.clone(),
             access,
             credential_id: request.credential_id.clone(),
@@ -704,7 +508,6 @@ impl Pool {
                 json!({"key":"muteki.application","kind":"host_instructions","trust":"application","scope":"session",
                     "channel":channel,"chars":text.chars().count(),"text":text})
             }),
-            _droid_mcp_bridge: droid_mcp_bridge,
             pi_files,
             commands: handle.commands,
             controls: Mutex::new(HashMap::new()),
@@ -798,7 +601,6 @@ impl Pool {
                     "Agent did not confirm shutdown before process teardown");
             }
         }
-        native_drivers::shutdown_cursor_sdk_workers().await;
         sessions.len()
     }
 }
@@ -806,46 +608,20 @@ impl Pool {
 /// Whether the adapter can be asked to compact its context as an operation.
 pub fn manual_compaction(adapter_id: &str) -> bool {
     transport(adapter_id).is_ok_and(|(_, adapter, native)| {
-        adapter.capabilities.compaction
-            && match native {
-                NativeTransport::Custom(_) => true,
-                _ => provider_of(native).caps().manual_compaction,
-            }
+        adapter.capabilities.compaction && provider_of(native).caps().manual_compaction
     })
 }
 
 /// The generic provider table does not describe engine-specific transports.
 pub fn supports_steering(adapter_id: &str) -> bool {
     transport(adapter_id).is_ok_and(|(_, adapter, native)| {
-        adapter.capabilities.steer
-            && match native {
-                NativeTransport::Custom(
-                    CustomTransport::DroidRpc | CustomTransport::KimiLocalServer | CustomTransport::CursorSdk,
-                )
-                | NativeTransport::Acp {
-                    agent_id: "devin" | "agy",
-                    ..
-                } => true,
-                _ => provider_of(native).caps().supports_steering,
-            }
+        adapter.capabilities.steer && provider_of(native).caps().supports_steering
     })
 }
 
 /// Whether the adapter's session transport can attach an HTTP or bridged MCP server.
 pub fn attaches_mcp(adapter_id: &str) -> bool {
-    transport(adapter_id).is_ok_and(|(_, adapter, native)| match native {
-        NativeTransport::Custom(
-            CustomTransport::DroidRpc
-            | CustomTransport::OmpRpcV2
-            | CustomTransport::OpenCodeV2
-            | CustomTransport::CursorSdk,
-        ) => {
-            adapter.capability_gateway
-        }
-        NativeTransport::Custom(CustomTransport::KimiLocalServer) => false,
-        NativeTransport::Acp { agent_id: "droid", .. } => adapter.capability_gateway,
-        _ => provider_of(native).caps().mcp_servers,
-    })
+    transport(adapter_id).is_ok_and(|(_, _, native)| provider_of(native).caps().mcp_servers)
 }
 
 pub fn attaches_extension_mcp(adapter_id: &str) -> bool {
@@ -860,27 +636,22 @@ pub fn supports_mcp_gateway(adapter_id: &str) -> bool {
     attaches_mcp(adapter_id) || attaches_extension_mcp(adapter_id)
 }
 
+/// How a session's extra instructions reach the engine.
+///
+/// pi is launched with a system prompt the adapter owns, so instructions ride
+/// there. An adapter this build does not have falls to the MCP channel, which no
+/// reachable descriptor can request.
 pub fn instruction_channel(adapter_id: &str) -> &'static str {
     match adapter_id {
-        "codex.app_server" => "codex_additional_context",
-        "claude.sdk" | "pi.rpc" | "omp.rpc_v2" | "omp.acp" | "droid.rpc" | "droid.acp" | "agy.acp" => "system_prompt",
-        "opencode.server" => "opencode_instructions",
-        "grok.acp" | "kimi.acp" | "kimi.local_server" => "unsupported",
+        "pi.rpc" => "system_prompt",
         _ => "mcp_server_instructions",
     }
 }
 
+/// The tcode provider a transport runs. One transport means one answer.
 pub fn provider_of(native: NativeTransport) -> ProviderKind {
-    match native {
-        NativeTransport::Provider(provider) => provider,
-        NativeTransport::Acp { .. } => ProviderKind::Acp,
-        NativeTransport::Custom(CustomTransport::OmpRpcV2) => ProviderKind::Pi,
-        NativeTransport::Custom(CustomTransport::OpenCodeV2) => ProviderKind::OpenCode,
-        NativeTransport::Custom(CustomTransport::CursorSdk) => ProviderKind::Cursor,
-        NativeTransport::Custom(CustomTransport::DroidRpc | CustomTransport::KimiLocalServer) => {
-            ProviderKind::Acp
-        }
-    }
+    let NativeTransport::Provider(provider) = native;
+    provider
 }
 
 #[cfg(test)]
@@ -888,69 +659,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declared_transports_map_to_their_provider() {
-        assert_eq!(
-            provider_of(transport("codex").unwrap().2),
-            ProviderKind::Codex
-        );
-        assert_eq!(
-            provider_of(transport("claude.agent_sdk").unwrap().2),
-            ProviderKind::ClaudeCode
-        );
-        for adapter_id in ["kimi.acp", "omp.acp", "devin.acp", "droid.acp", "cursor.acp"] {
+    fn the_kernel_adapter_maps_to_the_pi_provider() {
+        let (_, adapter, native) = transport("pi.rpc").expect("pi.rpc resolves");
+        assert_eq!(adapter.adapter_id, "pi.rpc");
+        assert_eq!(native, NativeTransport::Provider(ProviderKind::Pi));
+        assert_eq!(provider_of(native), ProviderKind::Pi);
+    }
+
+    #[test]
+    fn a_bare_engine_id_resolves_the_kernel_adapter() {
+        let (engine, adapter, _) = transport("pi").expect("the engine id resolves");
+        assert_eq!(engine.engine(), "pi");
+        assert_eq!(adapter.adapter_id, "pi.rpc");
+    }
+
+    #[test]
+    fn removed_engines_are_refused_by_code() {
+        // The engine is not declared, so no adapter id and no bare engine name
+        // can reach a transport.
+        for adapter_id in [
+            "codex",
+            "codex.app_server",
+            "claude",
+            "claude.sdk",
+            "cursor.sdk",
+            "grok.acp",
+            "opencode.server",
+            "kimi.acp",
+            "kimi.local_server",
+            "omp.acp",
+            "omp.rpc_v2",
+            "droid",
+            "droid.rpc",
+            "agy.acp",
+            "devin.acp",
+        ] {
             assert_eq!(
-                provider_of(transport(adapter_id).unwrap().2),
-                ProviderKind::Acp,
+                transport(adapter_id).unwrap_err().code,
+                "provider.descriptor_unknown",
+                "{adapter_id} must not resolve"
+            );
+        }
+        for adapter_id in ["nope", "zcode", "cli.zcode", "cli.codex", "cli.droid"] {
+            assert_eq!(
+                transport(adapter_id).unwrap_err().code,
+                "provider.descriptor_unknown",
                 "{adapter_id}"
             );
         }
-        assert_eq!(
-            transport("droid").unwrap().2,
-            NativeTransport::Custom(CustomTransport::DroidRpc)
-        );
-        assert_eq!(
-            transport("kimi.local_server").unwrap().2,
-            NativeTransport::Custom(CustomTransport::KimiLocalServer)
-        );
-        assert_eq!(
-            transport("omp.rpc_v2").unwrap().2,
-            NativeTransport::Custom(CustomTransport::OmpRpcV2)
-        );
-        assert_eq!(
-            transport("cursor.sdk").unwrap().2,
-            NativeTransport::Custom(CustomTransport::CursorSdk)
-        );
-        assert_eq!(
-            provider_of(transport("cursor.sdk").unwrap().2),
-            ProviderKind::Cursor
-        );
-        assert!(supports_steering("cursor.sdk"));
-        assert!(attaches_mcp("cursor.sdk"));
-        assert!(manual_compaction("cursor.sdk"));
     }
 
     #[test]
-    fn an_adapter_without_a_transport_is_refused_by_code() {
-        for adapter_id in ["cli.codex", "cli.droid"] {
-            let error = transport(adapter_id).expect_err(adapter_id);
-            assert_eq!(error.code, "capability.unsupported", "{adapter_id}");
-        }
-        for adapter_id in ["nope", "zcode", "cli.zcode"] {
-            assert_eq!(transport(adapter_id).unwrap_err().code, "provider.descriptor_unknown");
-        }
-    }
-
-    #[test]
-    fn acp_engines_launch_their_own_command_so_the_binary_is_not_passed_twice() {
-        let (engine, _, native) = transport("kimi.acp").unwrap();
-        assert_eq!(engine.binary.basename, "kimi");
-        match native {
-            NativeTransport::Acp { agent_id, args } => {
-                assert_eq!(agent_id, "kimi");
-                assert_eq!(args, ["acp"]);
-            }
-            _ => panic!("kimi.acp speaks ACP"),
-        }
+    fn the_kernel_engine_capabilities_come_from_the_pi_adapter() {
+        assert!(supports_steering("pi.rpc"));
+        assert!(manual_compaction("pi.rpc"));
+        // pi has no MCP client of its own upstream, so this stays false until
+        // the pi adapter grows one.
+        assert_eq!(attaches_mcp("pi.rpc"), ProviderKind::Pi.caps().mcp_servers);
     }
 
     #[tokio::test]
@@ -997,11 +762,11 @@ mod tests {
         let error = pool
             .start(StartRequest {
                 thread_id: "t".into(),
-                adapter_id: "cursor.acp".into(),
+                adapter_id: "pi.rpc".into(),
                 instance_id: "default".into(),
                 model: None,
                 access_mode: "auto".into(),
-                credential_id: "system:cursor".into(),
+                credential_id: "system:pi".into(),
                 cwd: std::env::temp_dir(),
                 binary_override: None,
                 env: Vec::new(),
@@ -1014,7 +779,7 @@ mod tests {
                 extra_roots: Vec::new(),
             })
             .await
-            .expect_err("cursor.acp rejects auto mode");
+            .expect_err("pi.rpc rejects auto mode");
         assert_eq!(error.code, "capability.unsupported");
     }
 }

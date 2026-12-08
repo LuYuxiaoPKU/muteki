@@ -56,10 +56,6 @@ fi
 CORE_BOTH=(
   "/opt/muteki/runtime_agent"
   "/usr/local/bin/blackboard.py"
-  "/opt/muteki/offline_acp_bridge.py"
-  "/opt/muteki/omp_offline_config.yml"
-  "/opt/muteki/kimi_offline_agent.md"
-  "/opt/muteki/grok_offline_agent.md"
   "/opt/muteki/AGENTS.md"
   "/opt/muteki/CLAUDE.md"
 )

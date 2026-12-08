@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { chmod, copyFile, cp, lstat, mkdir, open, readdir, readFile, rename, rm, writeFile, access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { buildFrontend, cargo, cursorSdkWorker, ensureCursorSdkWorker } from './build-steps.mjs';
+import { buildFrontend, cargo } from './build-steps.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = new Set();
 const values = {};
@@ -139,7 +139,6 @@ try {
     const builds = await Promise.allSettled([
       cargo(['build', '-p', 'muteki-desktop', '-p', 'muteki-server', ...cargoProfile], { ...process.env, MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || '14.0' }),
       buildFrontend({ outDir: frontendDist }),
-      ensureCursorSdkWorker(),
     ]);
     const failed = builds.find(build => build.status === 'rejected');
     if (failed) throw failed.reason;
@@ -147,9 +146,6 @@ try {
   const builtFrontend = path.join(frontend, frontendDist);
   if (!(await exists(path.join(builtFrontend, 'index.html'))) || !(await exists(path.join(builtFrontend, 'assets')))) {
     throw new Error(`Cannot find built Vite frontend (index.html and assets) under ${builtFrontend}`);
-  }
-  if (!(await exists(path.join(cursorSdkWorker, 'src/worker.mjs'))) || !(await exists(path.join(cursorSdkWorker, 'node_modules/@cursor/sdk/.muteki-patched.json')))) {
-    throw new Error(`Cannot find patched Cursor SDK worker under ${cursorSdkWorker}. Run without --skip-build.`);
   }
   await rm(staging, { recursive: true, force: true });
   const macos = path.join(staging, 'Contents/MacOS');
@@ -213,17 +209,8 @@ try {
 `);
   run('plutil', ['-lint', path.join(staging, 'Contents/Info.plist')]);
   await mkdir(path.join(resources, 'runtime'), { recursive: true });
-  const workerBundle = path.join(resources, 'runtime/cursor-sdk-worker');
-  await mkdir(workerBundle, { recursive: true });
-  await copyFile(path.join(cursorSdkWorker, 'package.json'), path.join(workerBundle, 'package.json'));
-  for (const dirName of ['src', 'scripts', 'node_modules']) {
-    await cp(path.join(cursorSdkWorker, dirName), path.join(workerBundle, dirName), { recursive: true, dereference: false });
-  }
   await writeFile(path.join(resources, 'runtime/manifest.json'), `${JSON.stringify({ platform: 'darwin', arch, version }, null, 2)}\n`);
   const signArgs = ['--force', '--sign', signIdentity, '--timestamp=none'];
-  for (const machOFile of await findMachOBinaries(workerBundle)) {
-    run('codesign', [...signArgs, machOFile]);
-  }
   run('codesign', [...signArgs, '--identifier', `${bundleId}.server`, path.join(macos, 'muteki-server')]);
   run('codesign', [...signArgs, '--identifier', bundleId, staging]);
   run('codesign', ['--verify', '--deep', '--strict', staging]);

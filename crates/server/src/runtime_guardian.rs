@@ -38,69 +38,6 @@ fn identity(pid:u32)->std::io::Result<Option<Identity>> {
 #[cfg(not(any(target_os="linux",target_os="macos")))]
 fn identity(_:u32)->std::io::Result<Option<Identity>>{Err(std::io::Error::other("Native process supervision is unavailable on this OS"))}
 fn alive(expected:&Identity)->std::io::Result<bool>{Ok(identity(expected.pid)?.as_ref()==Some(expected))}
-/// A supervised CLI reports its own PID, while the owned child is the guardian.
-#[cfg(unix)]
-pub(crate) fn verified_member(leader:u32,pid:u32)->std::io::Result<bool>{
-    let(Some(parent),Some(member))=(identity(leader)?,identity(pid)?)else{return Ok(false)};
-    Ok(parent.pgid==leader&&member.pgid==leader&&parent.uid==member.uid&&parent.uid==unsafe{libc::geteuid()})
-}
-#[cfg(not(unix))]
-pub(crate) fn verified_member(_:u32,_:u32)->std::io::Result<bool>{Ok(false)}
-
-/// Verify socket ownership before sending a private runtime credential.
-pub(crate) fn owns_tcp_listener(leader: u32, port: u16) -> std::io::Result<bool> {
-    #[cfg(target_os = "macos")]
-    {
-        // Runtime guardian runs fixed system utilities for process-group containment.
-        #[allow(clippy::disallowed_methods)]
-        let output = Command::new("/usr/sbin/lsof")
-            .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
-            .stdin(Stdio::null()).output()?;
-        if !output.status.success() || output.stdout.len() > 65536 { return Ok(false); }
-        let owners = String::from_utf8(output.stdout)
-            .map_err(std::io::Error::other)?;
-        let mut found = false;
-        for line in owners.lines() {
-            let pid = line.parse::<u32>().map_err(std::io::Error::other)?;
-            if !verified_member(leader, pid)? { return Ok(false); }
-            found = true;
-        }
-        return Ok(found);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut sockets = std::collections::HashSet::new();
-        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            let content = match std::fs::read_to_string(table) {
-                Ok(content) => content,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            for row in content.lines().skip(1) {
-                let fields: Vec<_> = row.split_whitespace().collect();
-                if fields.len() < 10 || fields[3] != "0A" { continue; }
-                let Some((_, encoded)) = fields[1].rsplit_once(':') else { continue; };
-                if u16::from_str_radix(encoded, 16).ok() == Some(port) {
-                    sockets.insert(format!("socket:[{}]", fields[9]));
-                }
-            }
-        }
-        if sockets.is_empty() { return Ok(false); }
-        for (member, _) in group_members(leader)? {
-            if !verified_member(leader, member.pid)? { continue; }
-            for entry in std::fs::read_dir(format!("/proc/{}/fd", member.pid))? {
-                match std::fs::read_link(entry?.path()) {
-                    Ok(target) => { sockets.remove(target.to_string_lossy().as_ref()); },
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        return Ok(sockets.is_empty());
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    { let _ = (leader, port); Ok(false) }
-}
 fn private_dir(path:&Path)->std::io::Result<()>{crate::private_files::ensure_dir_mode(path,0o700)}
 fn write(path:&Path,record:&Record)->std::io::Result<()>{
     use std::io::Write;let mut temp=tempfile::NamedTempFile::new_in(path.parent().unwrap())?;

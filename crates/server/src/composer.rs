@@ -532,17 +532,14 @@ fn client_description(action: &str) -> &'static str {
     }
 }
 
+/// The project-relative skill roots an engine reads, highest priority first.
+///
+/// `pi-kernel/MANIFEST.md` (X2): upstream carried one arm per engine. This build
+/// has one engine, so the table is one entry plus the shared `.agents/skills`
+/// fallback every engine reads.
 fn project_skill_roots(engine: &str) -> &'static [&'static str] {
     match engine {
-        "claude" => &[".claude/skills", ".agents/skills"],
-        "codex" => &[".agents/skills", ".codex/skills"],
-        "cursor" => &[".cursor/skills", ".agents/skills"],
         "pi" => &[".pi/skills", ".agents/skills"],
-        "omp" => &[".omp/skills", ".agents/skills"],
-        "kimi" => &[".kimi/skills", ".agents/skills"],
-        "grok" => &[".grok/skills", ".agents/skills"],
-        "opencode" => &[".opencode/skills", ".agents/skills"],
-        "agy" => &[".gemini/config/skills", ".agent/skills", ".agents/skills"],
         _ => &[".agents/skills"],
     }
 }
@@ -2128,14 +2125,14 @@ mod tests {
     #[test]
     fn skills_are_discovered_with_project_priority_and_opaque_ids() {
         let dir = tempfile::tempdir().unwrap();
-        let skill = dir.path().join(".claude/skills/demo");
+        let skill = dir.path().join(".pi/skills/demo");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "---\nname: demo\ndescription: Demo skill\n---\nbody").unwrap();
-        let hidden = dir.path().join(".claude/skills/hidden");
+        let hidden = dir.path().join(".pi/skills/hidden");
         std::fs::create_dir_all(&hidden).unwrap();
         std::fs::write(hidden.join("SKILL.md"), "---\nname: hidden\nenabled: false\n---\n").unwrap();
         let mut errors = Vec::new();
-        let found: Vec<_> = discover_skills("claude", dir.path().to_str().unwrap(), &mut errors)
+        let found: Vec<_> = discover_skills("pi", dir.path().to_str().unwrap(), &mut errors)
             .into_iter()
             .filter(|skill| skill.row["source"] == "当前项目")
             .collect();
@@ -2191,12 +2188,12 @@ mod tests {
 
     #[test]
     fn client_commands_come_from_the_descriptor_and_terminal_commands_are_greyed() {
-        let rows = client_rows("claude", &HashSet::new());
+        let rows = client_rows("pi", &HashSet::new());
         assert!(rows.iter().any(|r| r["name"] == "model" && r["action"] == "ui:model"));
         let names: HashSet<String> = rows.iter().map(|r| r["name"].as_str().unwrap().to_owned()).collect();
-        let unavailable = unavailable_rows("claude", &names);
+        let unavailable = unavailable_rows("pi", &names);
         assert!(unavailable.iter().all(|r| r["invocable"] == false));
-        assert!(unavailable.iter().any(|r| r["name"] == "vim"));
+        assert!(unavailable.iter().any(|r| r["name"] == "hotkeys"));
     }
 
     fn test_state() -> (tempfile::TempDir, AppState) {
@@ -2208,7 +2205,7 @@ mod tests {
 
     fn menu(trigger: &str) -> CatalogRequest<'static> {
         CatalogRequest {
-            engine: "claude", workspace_root: "", trigger: match trigger {
+            engine: "pi", workspace_root: "", trigger: match trigger {
                 "/" => "/",
                 "@" => "@",
                 _ => "$",
@@ -2236,7 +2233,7 @@ mod tests {
         let mention_rows = catalog(&s, &menu("@"), &mut errors);
         assert!(!mention_rows.iter().any(|row| row["id"] == "mcp:muteki-control"));
         let doc = json!({"thread": {"thread_id": "t1"}});
-        let resolved = resolve(&s, "claude", "", &doc, &json!([{"kind": "mcp", "id": "mcp:muteki-platform:ctf"}])).unwrap();
+        let resolved = resolve(&s, "pi", "", &doc, &json!([{"kind": "mcp", "id": "mcp:muteki-platform:ctf"}])).unwrap();
         assert_eq!(resolved.selected[0]["name"], "ctf");
         assert!(capabilities::thread_platform_awake(&s.store, "t1"));
         let registry = plugins::registry(&s).unwrap();
@@ -2278,28 +2275,29 @@ mod tests {
         assert_eq!(row["source"], plugins::MANAGED_SOURCE);
         assert_eq!(row["invocable"], true);
         let id = row["id"].as_str().unwrap().to_owned();
-        assert!(id.starts_with("managed:claude:greeter:"));
+        assert!(id.starts_with("managed:pi:greeter:"), "{id}");
         let plugin_row = catalog(&s, &menu("@"), &mut errors)
             .into_iter()
-            .find(|row| row["id"] == "managed-plugin:claude:greeter")
+            .find(|row| row["id"] == "managed-plugin:pi:greeter")
             .expect("managed plugin row");
         assert_eq!(plugin_row["kind"], "plugin");
         let doc = json!({"thread": {"thread_id": "t1"}});
-        let resolved = resolve(&s, "claude", "", &doc, &json!([{"kind": "skill", "id": id, "arguments": "world \"and friends\""}])).unwrap();
+        let resolved = resolve(&s, "pi", "", &doc, &json!([{"kind": "skill", "id": id, "arguments": "world \"and friends\""}])).unwrap();
         assert_eq!(resolved.selected[0]["arguments"], "world \"and friends\"");
         let body = &resolved.instructions[0];
         assert!(body.contains("Hello world and world \"and friends\""), "{body}");
         assert!(body.contains("second and friends"), "{body}");
         assert!(!body.contains("${PLUGIN_ROOT}"), "{body}");
-        let native = catalog(&s, &menu("$"), &mut errors)
-            .into_iter()
-            .find(|row| row["name"] == "greeter:native")
-            .expect("native skill listed for claude");
-        let refusal = resolve(&s, "claude", "", &doc, &json!([{"kind": "skill", "id": native["id"]}])).unwrap_err();
-        let refusal = refusal.1.0["error"]["message"].as_str().unwrap().to_owned();
-        assert!(refusal.contains("此 Skill 依赖原生执行语义"), "{refusal}");
-        assert!(refusal.contains("/muteki-greeter:native"), "{refusal}");
-        let plugin_ref = resolve(&s, "claude", "", &doc, &json!([{"kind": "plugin", "id": "managed-plugin:claude:greeter"}])).unwrap();
+        // pi binds tools through its own runtime, not the engine's native skill
+        // semantics (`native_tool_binding: false`), so a skill that declares
+        // `allowed-tools` is not offered in the menu at all.
+        assert!(
+            !catalog(&s, &menu("$"), &mut errors)
+                .iter()
+                .any(|row| row["name"] == "greeter:native"),
+            "a native-execution skill is not listed for pi"
+        );
+        let plugin_ref = resolve(&s, "pi", "", &doc, &json!([{"kind": "plugin", "id": "managed-plugin:pi:greeter"}])).unwrap();
         assert_eq!(plugin_ref.selected[0]["name"], "greeter");
         assert!(plugin_ref.instructions.is_empty());
     }

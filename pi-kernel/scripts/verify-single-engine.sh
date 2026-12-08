@@ -3,57 +3,91 @@
 #
 # Run after every `git merge upstream/main` (see pi-kernel/UPSTREAM.md): it is
 # the red light that catches an upstream merge quietly reintroducing another
-# engine.
+# engine, or re-adding a path this build deleted.
+#
+# It checks design invariants, not code shape: dead per-engine arms that cannot
+# be reached (see MANIFEST N1/N2) are intentional and pass.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$here/../.." && pwd)
 desc=$repo/crates/server/src/agent_runtime/descriptors.json
+list=$here/../deletions.txt
 
 fail=0
-note() { printf '  %s\n' "$*"; }
-bad() { printf '  FAIL %s\n' "$*"; fail=1; }
 ok() { printf '  ok   %s\n' "$*"; }
+bad() { printf '  FAIL %s\n' "$*"; fail=1; }
 
 printf 'pi-only verification\n'
 
 [ -f "$desc" ] || { printf 'missing %s\n' "$desc" >&2; exit 1; }
 
-engines=$(python3 - "$desc" <<'PY'
+# 1. The descriptor table declares exactly one engine, and its adapters are the
+#    kernel ones. Parsed structurally so a guidance string mentioning another
+#    engine's name does not trip the check.
+python3 - "$desc" <<'PY' || fail=1
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-print(" ".join(sorted(item["identity"]["engine"] for item in data)))
+problems = []
+engines = [item["identity"]["engine"] for item in data]
+if engines != ["pi"]:
+    problems.append(f"engines are {engines}, expected ['pi']")
+adapters, aliases = [], []
+for item in data:
+    for adapter in item["adapters"]:
+        adapters.append(adapter["adapter_id"])
+        aliases.extend(adapter.get("legacy_aliases") or [])
+if sorted(adapters) != ["cli.pi", "pi.rpc"]:
+    problems.append(f"adapters are {sorted(adapters)}, expected ['cli.pi', 'pi.rpc']")
+if aliases:
+    problems.append(f"legacy aliases are declared: {aliases}")
+for item in data:
+    ident = item["identity"]
+    if ident["default_adapter_id"] != "pi.rpc":
+        problems.append(f"default adapter is {ident['default_adapter_id']}")
+    if ident["cli_adapter_id"] != "cli.pi":
+        problems.append(f"cli adapter is {ident['cli_adapter_id']}")
+if problems:
+    for problem in problems:
+        print(f"  FAIL descriptors: {problem}")
+    sys.exit(1)
+print("  ok   exactly one engine (pi) with the pi.rpc / cli.pi adapters")
 PY
-)
-printf 'descriptors.json engines: %s\n' "$engines"
-if [ "$engines" = "pi" ]; then ok "exactly one engine (pi)"; else bad "expected only 'pi', got '$engines'"; fi
 
-# Other engine binaries must not be resolvable from the descriptor table.
-for stale in codex claude cursor-agent grok opencode kimi omp agy devin droid; do
-  if grep -q "\"$stale\"" "$desc" 2>/dev/null; then
-    bad "descriptors.json still mentions $stale"
+# 2. Every path this build deleted is still gone. `deletions.txt` is the
+#    authority; replay-deletions.sh re-applies it after a merge.
+if [ -f "$list" ]; then
+  present=$(sh "$here/replay-deletions.sh" --check || true)
+  if printf '%s' "$present" | grep -q '^present: '; then
+    printf '%s\n' "$present" | sed 's/^/  /'
+    bad "deleted paths came back (run replay-deletions.sh)"
+  else
+    ok "every path in deletions.txt is absent"
   fi
-done
+else
+  bad "missing $list"
+fi
 
-# The vendored adapters for the removed engines must be gone.
-for file in \
-  vendor/upstream-tcode/crates/agent/src/claude.rs \
-  vendor/upstream-tcode/crates/agent/src/codex.rs \
-  vendor/upstream-tcode/crates/agent/src/grok.rs \
-  vendor/upstream-tcode/crates/agent/src/cursor.rs \
-  vendor/upstream-tcode/crates/agent/src/acp.rs \
-  crates/server/src/agent_runtime/native_drivers/cursor_sdk.rs \
-  crates/server/src/agent_runtime/native_drivers/kimi.rs \
-  crates/server/src/agent_runtime/native_drivers/opencode.rs \
-  crates/server/src/agent_runtime/native_drivers/agy.rs \
-  packages/cursor-sdk-worker
-do
-  if [ -e "$repo/$file" ]; then bad "still present: $file"; fi
-done
+# 3. Integration points at the kernel runtime, not at whatever pi is installed.
+if grep -q 'fn kernel_pi' "$repo/crates/server/src/agent_runtime/binaries.rs" 2>/dev/null \
+  && grep -q 'MUTEKI_PI_KERNEL_HOME' "$repo/crates/server/src/agent_runtime/binaries.rs" 2>/dev/null; then
+  ok "binary resolution prefers the kernel pi-home"
+else
+  bad "kernel pi resolution is missing from agent_runtime/binaries.rs"
+fi
 
-# The pi kernel assets must be in place.
-for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh; do
+# 4. The transport enum cannot dispatch to a driver that no longer exists.
+if grep -q 'pub const KERNEL_ENGINE: &str = "pi"' "$repo/crates/server/src/agent_runtime/descriptors.rs" 2>/dev/null \
+  && grep -q 'pub const KERNEL_ADAPTER: &str = "pi.rpc"' "$repo/crates/server/src/agent_runtime/descriptors.rs" 2>/dev/null; then
+  ok "descriptor layer pins the kernel engine and adapter"
+else
+  bad "KERNEL_ENGINE / KERNEL_ADAPTER are missing from agent_runtime/descriptors.rs"
+fi
+
+# 5. The kernel assets are in place.
+for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/deletions.txt; do
   [ -e "$repo/$file" ] || bad "missing kernel asset: $file"
 done
+[ -f "$list" ] && ok "kernel assets present"
 
 [ "$fail" -eq 0 ] && printf 'pi-only verification: PASS\n' || printf 'pi-only verification: FAIL\n'
 exit "$fail"

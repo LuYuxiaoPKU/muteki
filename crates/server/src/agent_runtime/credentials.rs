@@ -1045,20 +1045,28 @@ mod tests {
 
     #[tokio::test]
     async fn an_account_resolves_to_engine_variables_over_a_reset_overlay() {
+        // pi-only: the one engine reads its endpoint from a generated Pi home
+        // (`PI_CODING_AGENT_DIR`) plus `MUTEKI_PI_PROVIDER` / `MUTEKI_PI_MODEL`.
         let store = Store::open(":memory:").unwrap();
-        store.put("credential_accounts", "work", &json!({"id":"work","account_id":"work","engine":"claude","secret":"synthetic","base_url":"https://example.invalid"})).unwrap();
+        store.put("credential_accounts", "work", &json!({"id":"work","account_id":"work","engine":"pi","secret":"synthetic","base_url":"https://example.invalid","default_model":"work-model"})).unwrap();
         let state = std::env::temp_dir().join(format!("muteki-cred-{}", uuid::Uuid::new_v4()));
-        let resolved = resolve(&store, &state, find("claude").unwrap(), "account:work", None).await.unwrap();
+        let resolved = resolve(&store, &state, find("pi").unwrap(), "account:work", None).await.unwrap();
         assert_eq!(resolved.credential_id, "account:work");
         let last = |key: &str| resolved.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        assert_eq!(last("ANTHROPIC_API_KEY"), Some("synthetic"));
-        assert_eq!(last("ANTHROPIC_BASE_URL"), Some("https://example.invalid"));
-        assert_eq!(last("CLAUDE_CODE_OAUTH_TOKEN"), Some(""));
-        let error = resolve(&store, &state, find("codex").unwrap(), "account:work", None).await.unwrap_err();
+        let pi_home = last("PI_CODING_AGENT_DIR").expect("pi home is set");
+        assert!(pi_home.starts_with(&state.to_string_lossy().into_owned()), "{pi_home}");
+        assert!(std::path::Path::new(pi_home).join("models.json").is_file());
+        assert_eq!(last("MUTEKI_PI_PROVIDER"), Some("muteki"));
+        assert_eq!(last("MUTEKI_PI_MODEL"), Some("work-model"));
+        // The generated home carries the endpoint and key pi will use.
+        let models = std::fs::read_to_string(std::path::Path::new(pi_home).join("models.json")).unwrap();
+        assert!(models.contains("https://example.invalid"), "{models}");
+        assert!(models.contains("synthetic"), "{models}");
+        // An account registered for another engine is refused, not reinterpreted.
+        store.put("credential_accounts", "other", &json!({"id":"other","account_id":"other","engine":"codex","secret":"synthetic"})).unwrap();
+        let error = resolve(&store, &state, find("pi").unwrap(), "account:other", None).await.unwrap_err();
         assert_eq!(error.code, "credential.engine_mismatch");
-        let error = resolve(&store, &state, find("devin").unwrap(), "account:work", None).await.unwrap_err();
-        assert_eq!(error.code, "credential.system_login_only");
-        let error = resolve(&store, &state, find("claude").unwrap(), "account:missing", None).await.unwrap_err();
+        let error = resolve(&store, &state, find("pi").unwrap(), "account:missing", None).await.unwrap_err();
         assert_eq!(error.code, "credential.unavailable");
     }
 
@@ -1144,24 +1152,25 @@ mod tests {
     }
 
     #[test]
-    fn system_login_only_allows_unknown_and_rejects_absent_or_disabled() {
-        let agy = find("agy").unwrap();
-        assert!(agy.login.system_login_only);
+    fn host_login_status_allows_unknown_and_rejects_absent_or_disabled() {
+        // No engine in this build is system-login-only: pi keeps its own home.
+        let engine = find("pi").unwrap();
+        assert!(!engine.login.system_login_only);
         assert_eq!(
-            check_host_login_status(agy, host_login::ABSENT, Vec::new()).unwrap_err().code,
+            check_host_login_status(engine, host_login::ABSENT, Vec::new()).unwrap_err().code,
             "credential.host_login_missing"
         );
         assert_eq!(
-            check_host_login_status(agy, host_login::DISABLED, Vec::new()).unwrap_err().code,
+            check_host_login_status(engine, host_login::DISABLED, Vec::new()).unwrap_err().code,
             "host_discovery_disabled"
         );
         assert_eq!(
-            check_host_login_status(agy, host_login::UNKNOWN, Vec::new()).unwrap().credential_id,
-            "system:agy"
+            check_host_login_status(engine, host_login::UNKNOWN, Vec::new()).unwrap().credential_id,
+            "system:pi"
         );
         assert_eq!(
-            check_host_login_status(agy, host_login::PRESENT, Vec::new()).unwrap().credential_id,
-            "system:agy"
+            check_host_login_status(engine, host_login::PRESENT, Vec::new()).unwrap().credential_id,
+            "system:pi"
         );
     }
 

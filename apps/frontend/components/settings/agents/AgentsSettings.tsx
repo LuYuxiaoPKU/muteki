@@ -51,24 +51,13 @@ const BACKEND_OPTIONS: ListOption<WorkerSettings["worker_backend"]>[] = [
   { value: "container", label: "容器环境测试" },
 ];
 
+// pi-only build: the loading skeleton names the one engine this build can run.
 const DEFAULT_CHAT_PLACEHOLDERS: readonly PlaceholderEngineRow[] = [
-  { engine: "codex", label: "Codex" },
-  { engine: "claude", label: "Claude Code" },
-  { engine: "agy", label: "Antigravity (agy)" },
+  { engine: "pi", label: "Pi" },
 ];
 
 const DEFAULT_TASK_PLACEHOLDERS: readonly PlaceholderEngineRow[] = [
-  { engine: "codex", label: "Codex" },
-  { engine: "claude", label: "Claude Code" },
-  { engine: "cursor", label: "Cursor" },
-  { engine: "grok", label: "Grok" },
-  { engine: "opencode", label: "OpenCode" },
   { engine: "pi", label: "Pi" },
-  { engine: "kimi", label: "Kimi Code" },
-  { engine: "omp", label: "OMP" },
-  { engine: "devin", label: "Devin CLI" },
-  { engine: "droid", label: "Droid" },
-  { engine: "agy", label: "Antigravity (agy)" },
 ];
 
 const lastKnownEnginePlaceholders: Partial<Record<"chat" | "task", PlaceholderEngineRow[]>> = {};

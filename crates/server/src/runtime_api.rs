@@ -627,56 +627,6 @@ async fn probe_health(
     let cfg = instance(&state.store, &adapter.adapter_id, instance_id).unwrap_or(Value::Null);
     let configured = text(&cfg, "binary_path");
     let explicit = (!configured.is_empty()).then(|| std::path::PathBuf::from(configured));
-    if adapter.native
-        == Some(descriptors::NativeTransport::Custom(
-            descriptors::CustomTransport::CursorSdk,
-        ))
-    {
-        let mut probed =
-            super::agent_runtime::native_drivers::probe_cursor_sdk(explicit.as_deref()).await;
-        if probed.is_err() && explicit.is_none() {
-            let state_dir = crate::host_process::configured_state_dir(state);
-            let _ = crate::host_process::refresh_shell_env(
-                state_dir.as_deref(),
-                Duration::from_secs(15),
-            )
-            .await;
-            probed = super::agent_runtime::native_drivers::probe_cursor_sdk(None).await;
-        }
-        return match probed {
-            Ok(probe) => {
-                let mut capabilities = declared_capabilities(engine, adapter);
-                capabilities["runtime_version"] = json!(probe.sdk_version);
-                let mut snapshot = json!({
-                    "healthy": true,
-                    "detail": format!("Cursor SDK {} (Node v{})", probe.sdk_version, probe.node_version),
-                    "binary_path": probe.node_path.to_string_lossy(),
-                    "binary_source": probe.node_source,
-                    "binary_env": "MUTEKI_NODE",
-                    "runtime_version": probe.sdk_version,
-                    "version_check": version_check::disabled(engine.engine(), &probe.sdk_version),
-                    "probed_at": now(),
-                    "probe_cached": false,
-                    "capabilities": capabilities,
-                    "capability_injection": {},
-                    "field_sources": {"runtime_version": "probe"},
-                    "configuration_updated_at": cfg["updated_at"],
-                    "degradations": [],
-                    "auth": auth,
-                    "source": "native_adapter",
-                });
-                crate::agent_runtime::version_policy::annotate_health_snapshot(
-                    &state.store,
-                    engine.engine(),
-                    &mut snapshot,
-                );
-                snapshot
-            }
-            Err(error) => {
-                failure_health(previous.as_ref(), &error.message, error.code, "probe_error", auth)
-            }
-        };
-    }
     let binary = match binaries::resolve(engine, explicit.as_deref()).await {
         Ok(binary) => binary,
         Err(error) => {
@@ -915,13 +865,7 @@ pub async fn refresh_native_catalog(state: &AppState, credential_id: &str, runti
         let env = crate::native_chat::merge_credential_env(resolved.env, instance_env, refs, credential.starts_with("account:"));
         let home = Some(text(&cfg, "home")).filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
         let explicit = Some(text(&cfg, "binary_path")).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-        let binary_path = if native
-            == descriptors::NativeTransport::Custom(descriptors::CustomTransport::CursorSdk)
-        {
-            explicit.unwrap_or_default()
-        } else {
-            binaries::resolve(engine, explicit.as_deref()).await?.path
-        };
+        let binary_path = binaries::resolve(engine, explicit.as_deref()).await?.path;
         let cache = crate::native_chat::state_dir(state).join("model-manifests");
         catalog::list(engine, native, &binary_path, agent::LaunchEnv { env, home }, &cache).await
     }
@@ -1940,32 +1884,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovered_rows_cover_every_engine_and_stay_disabled_until_probed() {
+    async fn discovered_rows_cover_the_kernel_engine_and_stay_disabled_until_probed() {
         let (app, _) = app();
         let (status, body) = call(&app, "GET", "/api/agent-runtimes?transport=structured", None).await;
         assert_eq!(status, StatusCode::OK);
         let rows = body["instances"].as_array().unwrap();
-        let codex = rows.iter().find(|r| r["key"] == "codex.app_server:default").unwrap();
-        assert_eq!(codex["discovered"], true);
-        assert_eq!(codex["enabled"], false);
-        assert_eq!(codex["default_for_engine"], true);
-        assert_eq!(codex["auth"]["status"], "not_applicable");
+        // The kernel engine is advertised as a discovered row: present, and off
+        // until an operator probes and enables it.
+        let pi = rows.iter().find(|r| r["key"] == "pi.rpc:default").unwrap();
+        assert_eq!(pi["discovered"], true);
+        assert_eq!(pi["enabled"], false);
+        assert_eq!(pi["default_for_engine"], true);
+        assert_eq!(pi["auth"]["status"], "not_applicable");
+        assert_eq!(pi["access_modes"], json!(["supervised", "auto-accept-edits", "full-access"]));
         assert!(rows.iter().all(|r| r["transport_kind"] == "structured"));
-        assert!(rows.iter().any(|r| r["key"] == "droid.rpc:default" && r["default_for_engine"] == true));
-        let cursor = rows.iter().find(|r| r["key"] == "cursor.sdk:default").unwrap();
-        assert_eq!(cursor["access_modes"], json!(["auto", "full-access"]));
-        let droid = rows.iter().find(|r| r["key"] == "droid.rpc:default").unwrap();
-        assert_eq!(droid["access_modes"], json!(["supervised", "auto-accept-edits", "auto", "full-access"]));
-        for adapter in ["cursor.sdk", "droid.rpc", "kimi.local_server", "omp.acp"] {
-            let row = rows.iter().find(|r| r["key"] == format!("{adapter}:default")).unwrap();
+        // Every access mode a row advertises is one the runtime actually admits.
+        for row in rows {
+            let adapter = row["adapter_id"].as_str().unwrap();
             for mode in row["access_modes"].as_array().unwrap() {
-                crate::agent_runtime::pool::admit(adapter, mode.as_str().unwrap()).unwrap();
+                crate::agent_runtime::pool::admit(adapter, mode.as_str().unwrap())
+                    .unwrap_or_else(|e| panic!("{adapter} advertises {mode:?}: {}", e.message));
             }
         }
-        assert!(crate::agent_runtime::pool::admit("omp.rpc_v2", "supervised").is_err());
-        assert_eq!(declared_capabilities(descriptors::find("cursor").unwrap(), descriptors::find("cursor").unwrap().adapter("cursor.sdk").unwrap())["access_modes"], json!(["auto", "full-access"]));
+        // Removed engines are neither discovered nor admitted.
+        for adapter in ["codex.app_server", "claude.sdk", "cursor.sdk", "droid.rpc", "kimi.acp", "omp.rpc_v2", "agy.acp"] {
+            assert!(!rows.iter().any(|r| r["adapter_id"] == adapter), "{adapter} must not be listed");
+            assert!(crate::agent_runtime::pool::admit(adapter, "supervised").is_err(), "{adapter} must not be admitted");
+        }
+        let engine = descriptors::find("pi").unwrap();
+        assert_eq!(
+            declared_capabilities(engine, engine.adapter("pi.rpc").unwrap())["access_modes"],
+            json!(["supervised", "auto-accept-edits", "full-access"])
+        );
+        // The CLI entry is listed on the CLI transport only.
         let (_, cli) = call(&app, "GET", "/api/agent-runtimes?transport=cli", None).await;
-        assert!(cli["instances"].as_array().unwrap().iter().all(|r| r["transport_kind"] == "cli"));
+        let cli_rows = cli["instances"].as_array().unwrap();
+        assert!(cli_rows.iter().all(|r| r["transport_kind"] == "cli"));
+        assert!(cli_rows.iter().any(|r| r["key"] == "cli.pi:default"));
         let (status, _) = call(&app, "GET", "/api/agent-runtimes?transport=bogus", None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -1974,25 +1929,27 @@ mod tests {
     async fn upsert_validates_revisions_references_and_unwired_settings() {
         let (app, state) = app();
         let (status, body) = call(&app, "POST", "/api/agent-runtimes", Some(json!({
-            "adapter_id":"codex","instance_id":"default","expected_revision":"",
-            "binary_path":"/opt/codex","env_refs":{"OPENAI_BASE_URL":"env:HOST_URL"},"launch_args":["-c","x=1"]}))).await;
+            "adapter_id":"pi","instance_id":"default","expected_revision":"",
+            "binary_path":"/opt/pi","env_refs":{"MUTEKI_TEST_URL":"env:HOST_URL"},"launch_args":["--verbose"]}))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let receipt = &body["receipt"];
         assert_eq!(receipt["state"], "completed");
         let revision = receipt["output"]["instance"]["updated_at"].as_str().unwrap().to_owned();
-        assert_eq!(receipt["output"]["instance"]["key"], "codex.app_server:default");
+        assert_eq!(receipt["output"]["instance"]["key"], "pi.rpc:default");
         let stored = state.store.command_receipt(receipt["command_id"].as_str().unwrap()).unwrap().unwrap();
         assert_eq!(stored["state"], "completed");
         let (status, body) = call(&app, "POST", "/api/agent-runtimes", Some(json!({
-            "adapter_id":"codex.app_server","expected_revision":"stale","enabled":false}))).await;
+            "adapter_id":"pi.rpc","expected_revision":"stale","enabled":false}))).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["receipt"]["error"]["code"], "runtime.instance.revision_conflict");
         for (payload, needle) in [
-            (json!({"adapter_id":"codex","env_refs":{"A":"inline"}}), "env:"),
-            (json!({"adapter_id":"codex","transport":{"experimental_api":"yes"}}), "experimental_api"),
-            (json!({"adapter_id":"cli.codex","launch_args":["x"]}), "launch_args"),
+            (json!({"adapter_id":"pi","env_refs":{"A":"inline"}}), "env:"),
+            (json!({"adapter_id":"pi","transport":{"experimental_api":"yes"}}), "experimental_api"),
+            (json!({"adapter_id":"cli.pi","launch_args":["x"]}), "launch_args"),
+            // A removed engine is not an adapter id this build can wire.
+            (json!({"adapter_id":"codex"}), "codex"),
             (json!({"adapter_id":"nope"}), "nope"),
-            (json!({"adapter_id":"codex","instance_id":"a:b"}), "instance_id"),
+            (json!({"adapter_id":"pi","instance_id":"a:b"}), "instance_id"),
         ] {
             let (status, body) = call(&app, "POST", "/api/agent-runtimes", Some(payload)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -2009,13 +1966,13 @@ mod tests {
         assert_eq!(configured["receipt"]["output"]["instance"]["transport"]["session_dir"],"/tmp/muteki-pi-sessions");
         assert_eq!(transport_args("pi.rpc",&configured["receipt"]["output"]["instance"]["transport"]),
             vec!["--session-dir","/tmp/muteki-pi-sessions"]);
-        let (_, view) = call(&app, "GET", "/api/agent-runtimes/codex.app_server:default", None).await;
+        let (_, view) = call(&app, "GET", "/api/agent-runtimes/pi.rpc:default", None).await;
         assert_eq!(view["configured"], true);
         assert_eq!(view["updated_at"], revision);
-        assert_eq!(view["binary_path"], "/opt/codex");
-        let (status, body) = call(&app, "DELETE", "/api/agent-runtimes/codex.app_server:default", None).await;
+        assert_eq!(view["binary_path"], "/opt/pi");
+        let (status, body) = call(&app, "DELETE", "/api/agent-runtimes/pi.rpc:default", None).await;
         assert_eq!((status, body["receipt"]["state"].clone()), (StatusCode::OK, json!("completed")));
-        let (status, _) = call(&app, "DELETE", "/api/agent-runtimes/codex.app_server:default", None).await;
+        let (status, _) = call(&app, "DELETE", "/api/agent-runtimes/pi.rpc:default", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -2027,10 +1984,14 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["instance"]["health"]["healthy"], false);
         assert!(body["instance"]["health"]["detail"].as_str().unwrap().contains("实例配置的 binary 不可运行"));
-        call(&app, "POST", "/api/agent-runtimes", Some(json!({"adapter_id":"omp.rpc_v2","binary_path":"/nonexistent/muteki-omp"}))).await;
-        let (status, body) = call(&app, "POST", "/api/agent-runtimes/omp.rpc_v2:default/probe", None).await;
+        call(&app, "POST", "/api/agent-runtimes", Some(json!({"adapter_id":"pi.rpc","instance_id":"stale-bin","binary_path":"/nonexistent/muteki-pi-stale"}))).await;
+        let (status, body) = call(&app, "POST", "/api/agent-runtimes/pi.rpc:stale-bin/probe", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["instance"]["health"]["error_code"], "runtime.binary_unrunnable");
+        // A removed engine has no instance to probe.
+        let (status, body) = call(&app, "POST", "/api/agent-runtimes/codex.app_server:default/probe", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["receipt"]["error"]["code"], "runtime.instance.invalid");
         let (status, body) = call(&app, "POST", "/api/agent-runtimes/pi.rpc:default/probe",
             Some(json!({"credential_id":"system:pi"}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2045,11 +2006,9 @@ mod tests {
         let (status, body) = call(&app, "GET", "/api/agent-runtimes/descriptors", None).await;
         assert_eq!(status, StatusCode::OK);
         let engines: Vec<&str> = body["descriptors"].as_array().unwrap().iter().map(|d| d["identity"]["engine"].as_str().unwrap()).collect();
-        let mut unique = engines.clone();
-        unique.dedup();
-        assert_eq!(engines, unique);
-        assert!(engines.contains(&"codex"));
-        assert!(body["instances"].as_array().unwrap().iter().any(|r| r["key"] == "claude.sdk:default"));
+        // Exactly one engine, published once.
+        assert_eq!(engines, vec!["pi"]);
+        assert!(body["instances"].as_array().unwrap().iter().any(|r| r["key"] == "pi.rpc:default"));
         let (status, body) = call(&app, "GET", "/api/agent-runtimes/descriptors?engine=nope", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"]["code"], "provider.descriptor_unknown");

@@ -4,7 +4,6 @@ import { access, chmod, copyFile, cp, mkdtemp, mkdir, readFile, rm, stat, writeF
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
-import { cursorSdkWorker, ensureCursorSdkWorker } from './build-steps.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = new Set();
@@ -56,7 +55,6 @@ if (!args.has('--skip-build')) {
   run('cargo', ['build', '-p', 'muteki-server', ...(profile === 'release' ? ['--release'] : [])], root,
     { ...process.env, CARGO_TARGET_DIR: target });
   run('npm', ['--prefix', 'apps/frontend', 'run', 'build']);
-  await ensureCursorSdkWorker();
 }
 async function exists(file) {
   return access(file).then(() => true, () => false);
@@ -66,8 +64,6 @@ for (const file of [
   serverBin,
   path.join(distDir, 'index.html'),
   path.join(distDir, 'assets'),
-  path.join(cursorSdkWorker, 'src/worker.mjs'),
-  path.join(cursorSdkWorker, 'node_modules/@cursor/sdk/.muteki-patched.json'),
 ]) {
   await access(file);
 }
@@ -82,12 +78,6 @@ try {
   await rm(path.join(web, 'muteki-build-inputs.sha256'), { force: true });
   await copyFile(serverBin, path.join(bin, 'muteki-server'));
   await chmod(path.join(bin, 'muteki-server'), 0o755);
-  const workerBundle = path.join(bundle, 'runtime/cursor-sdk-worker');
-  await mkdir(workerBundle, { recursive: true });
-  await copyFile(path.join(cursorSdkWorker, 'package.json'), path.join(workerBundle, 'package.json'));
-  for (const dirName of ['src', 'scripts', 'node_modules']) {
-    await cp(path.join(cursorSdkWorker, dirName), path.join(workerBundle, dirName), { recursive: true, dereference: false });
-  }
   for (const forbidden of ['bin/node', 'launcher.mjs', 'web-gateway.mjs', 'frontend/node_modules', 'frontend/.next', 'frontend/server.js']) {
     if (await exists(path.join(bundle, forbidden))) {
       throw new Error(`Unexpected legacy artifact in Web release bundle: ${forbidden}`);

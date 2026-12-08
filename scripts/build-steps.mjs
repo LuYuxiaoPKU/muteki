@@ -7,7 +7,6 @@ import path from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 export const frontend = path.join(root, 'apps/frontend');
-export const cursorSdkWorker = path.join(root, 'packages/cursor-sdk-worker');
 const mutekiUi = path.join(root, 'packages/muteki-ui');
 const stampName = 'muteki-build-inputs.sha256';
 
@@ -84,23 +83,3 @@ function runProcess(command, arguments_, options = {}) {
   });
 }
 
-export async function ensureCursorSdkWorker({ env = process.env } = {}) {
-  const sdkPkg = path.join(cursorSdkWorker, 'node_modules/@cursor/sdk/package.json');
-  const patchMarker = path.join(cursorSdkWorker, 'node_modules/@cursor/sdk/.muteki-patched.json');
-  const lockFile = path.join(cursorSdkWorker, 'package-lock.json');
-  const lockStamp = path.join(cursorSdkWorker, 'node_modules/.muteki-lock.sha256');
-  const patchScript = path.join(cursorSdkWorker, 'scripts/patch-sdk.mjs');
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const lockHash = createHash('sha256').update(await readFile(lockFile)).digest('hex');
-  const previousLock = await readFile(lockStamp, 'utf8').catch(() => '');
-  if (!(await exists(sdkPkg)) || previousLock.trim() !== lockHash) {
-    await runProcess(npmBin, ['--prefix', cursorSdkWorker, 'ci', '--no-audit', '--no-fund'], { cwd: root, env });
-    await writeFile(lockStamp, `${lockHash}\n`);
-    return;
-  }
-  if (await exists(patchMarker)) {
-    const check = spawnSync(process.execPath, [patchScript, '--check'], { cwd: root, env, stdio: 'ignore' });
-    if (check.status === 0) return;
-  }
-  await runProcess(process.execPath, [patchScript], { cwd: root, env });
-}

@@ -58,31 +58,21 @@ pub const BOOL_CAPABILITY_FIELDS: &[&str] = &[
     "context_usage",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CustomTransport {
-    DroidRpc,
-    KimiLocalServer,
-    OmpRpcV2,
-    OpenCodeV2,
-    CursorSdk,
-}
 
-/// How a live session for one adapter is actually run. `None` on an adapter
-/// means this build has no transport for it: callers must refuse the session
-/// with a typed `capability.unsupported` rather than silently use another one.
+/// How a live session for one adapter is actually run.
+///
+/// # pi-only build
+///
+/// Upstream Muteki carries three transports here — a tcode-maintained provider,
+/// the Agent Client Protocol, and Muteki-owned custom drivers for
+/// droid/kimi/omp/opencode/cursor. This build keeps exactly one: the tcode
+/// provider, and the only provider it can name is `Pi`. The other variants are
+/// gone rather than merely unused, so a reintroduced engine cannot be dispatched
+/// to a driver that no longer exists. See `pi-kernel/MANIFEST.md` (X1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTransport {
     /// A tcode-maintained adapter (`agent::start_session`).
     Provider(ProviderKind),
-    /// The Agent Client Protocol over the engine binary's own ACP subcommand.
-    Acp {
-        /// Registry-style agent id reported to the UI and persisted with the session.
-        agent_id: &'static str,
-        /// Arguments after the binary that put it into ACP stdio mode.
-        args: &'static [&'static str],
-    },
-    /// Muteki-owned native transport driver (`droid.rpc`, `kimi.local_server`, `omp.rpc_v2`).
-    Custom(CustomTransport),
 }
 
 /// Where the engine binary comes from, highest precedence first.

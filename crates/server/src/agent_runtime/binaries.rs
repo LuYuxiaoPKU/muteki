@@ -333,20 +333,35 @@ pub async fn resolve(
     descriptor: &EngineDescriptor,
     explicit: Option<&Path>,
 ) -> Result<Resolved, RuntimeError> {
+    let kernel = (descriptor.identity.engine == super::descriptors::KERNEL_ENGINE)
+        .then(kernel_pi)
+        .flatten();
+    resolve_with(descriptor, explicit, kernel).await
+}
+
+/// `resolve` with the kernel runtime injected.
+///
+/// The kernel step is a real discovery (it walks the executable's and the working
+/// directory's ancestors), which would make a resolution test depend on whether
+/// this checkout happens to have a provisioned `pi-kernel/pi-home`. Injecting it
+/// keeps the precedence order testable without touching process env.
+async fn resolve_with(
+    descriptor: &EngineDescriptor,
+    explicit: Option<&Path>,
+    kernel: Option<PathBuf>,
+) -> Result<Resolved, RuntimeError> {
     if let Some(path) = explicit.filter(|path| !path.as_os_str().is_empty()) {
         return Ok(Resolved {
             path: path.to_path_buf(),
             source: "override",
         });
     }
-    if descriptor.identity.engine == super::descriptors::KERNEL_ENGINE {
-        if let Some(path) = kernel_pi() {
-            if !looks_bad(&path) && runs(&path).await {
-                return Ok(Resolved {
-                    path,
-                    source: "kernel",
-                });
-            }
+    if let Some(path) = kernel {
+        if !looks_bad(&path) && runs(&path).await {
+            return Ok(Resolved {
+                path,
+                source: "kernel",
+            });
         }
     }
     let spec = descriptor.binary;
@@ -410,23 +425,52 @@ mod tests {
 
     #[tokio::test]
     async fn an_explicit_path_is_trusted_without_probing() {
-        let descriptor = super::super::descriptors::find("codex").expect("codex");
-        let resolved = resolve(descriptor, Some(Path::new("/nonexistent/codex")))
+        let descriptor = super::super::descriptors::find("pi").expect("pi is the one engine");
+        let resolved = resolve(descriptor, Some(Path::new("/nonexistent/pi")))
             .await
             .expect("an explicit path is accepted as given");
         assert_eq!(resolved.source, "override");
-        assert_eq!(resolved.path, PathBuf::from("/nonexistent/codex"));
+        assert_eq!(resolved.path, PathBuf::from("/nonexistent/pi"));
+    }
+
+    #[tokio::test]
+    async fn a_runnable_kernel_runtime_is_selected_first() {
+        let descriptor = super::super::descriptors::find("pi").expect("pi");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kernel = dir.path().join("pi");
+        std::fs::write(&kernel, "#!/bin/sh\necho 1.7.0\n").expect("write stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod stub");
+        }
+        let resolved = resolve_with(descriptor, None, Some(kernel.clone()))
+            .await
+            .expect("the kernel runtime resolves");
+        assert_eq!(resolved.source, "kernel");
+        assert_eq!(resolved.path, kernel);
+    }
+
+    #[tokio::test]
+    async fn a_kernel_path_that_cannot_run_falls_through_to_the_ordinary_order() {
+        let descriptor = super::super::descriptors::find("pi").expect("pi");
+        // No kernel runtime and no PATH hit for a name nobody installs.
+        let absent = PathBuf::from("/nonexistent/kernel/pi-home/bin/pi");
+        let resolved = resolve_with(descriptor, None, Some(absent)).await;
+        assert_ne!(resolved.map(|r| r.source).ok(), Some("kernel"));
     }
 
     #[tokio::test]
     async fn a_missing_engine_reports_a_typed_error() {
-        let mut descriptor = super::super::descriptors::find("codex").unwrap().clone();
+        let mut descriptor = super::super::descriptors::find("pi").unwrap().clone();
         descriptor.binary = super::super::descriptors::BinarySpec {
             basename: "muteki-test-missing-engine",
             env_override: "MUTEKI_TEST_MISSING_ENGINE_BIN",
             known_good: &[],
         };
-        let error = resolve(&descriptor, None).await.unwrap_err();
+        // No kernel runtime and no PATH hit for a name nobody installs.
+        let error = resolve_with(&descriptor, None, None).await.unwrap_err();
         assert_eq!(error.code, "runtime.binary_missing");
         assert!(error.message.contains("MUTEKI_TEST_MISSING_ENGINE_BIN"));
     }

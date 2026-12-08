@@ -1,12 +1,14 @@
 //! Provider operations use the live actor and the same catalog revision as the UI.
 use super::*;
 
+/// The provider operations an adapter exposes to the composer.
+///
+/// `pi-kernel/MANIFEST.md` (X3): upstream carried one arm per engine. This build
+/// has one engine, so the table is one line long and every other name answers
+/// "no operations" instead of reaching a driver that no longer exists.
 pub(super) fn names(adapter:&str)->&'static [&'static str]{match adapter{
-    "pi.rpc"=>&["compact","session","stats","context","autocompact","autoretry","tree"],
-    "omp.rpc_v2"=>&["compact","session","stats","context","autocompact","autoretry"],
-    "claude.sdk"=>&["context","mcp"],
-    "codex.app_server"=>&["goal","mcp","status","usage","models","skills","hooks","plugins","apps"],
-    "droid.rpc"=>&["compact"],_=>&[]}}
+    "pi.rpc"|"cli.pi"=>&["compact","session","stats","context","autocompact","autoretry","tree"],
+    _=>&[]}}
 
 pub(super) fn invocation(doc:&Value,payload:&Value)->Result<Option<Value>,Failure>{
     let adapter=doc["runtime"]["adapter_id"].as_str().unwrap_or("");
@@ -20,12 +22,6 @@ pub(super) fn invocation(doc:&Value,payload:&Value)->Result<Option<Value>,Failur
     let revision=session["capability_revision"].as_u64().unwrap_or(0);
     if explicit.is_object() {
         if explicit["invocable"]==false || explicit["stale"]==true || explicit["status"]=="unavailable"{return Err(code(StatusCode::CONFLICT,"runtime.capability.stale","所选能力已过期"));}
-        if adapter=="opencode.server" && name=="compact" && args.is_empty() && text=="/compact" && pool::manual_compaction(adapter){
-            if payload["attachments"].as_array().is_some_and(|rows|!rows.is_empty())||payload["capability_refs"].as_array().is_some_and(|rows|!rows.is_empty()){
-                return Err(code(StatusCode::BAD_REQUEST,"runtime.operation.attachments_unsupported","原生压缩不接受附件和上下文引用"));
-            }
-            return Ok(None);
-        }
         let dynamic=session["commands"].as_array().into_iter().flatten().any(|row|row["name"]==name);
         if !operation && !dynamic{return Err(code(StatusCode::BAD_REQUEST,"runtime.capability.unavailable","当前原生目录没有所选能力"));}
     }
@@ -45,10 +41,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selected_opencode_compact_uses_manual_turn_lifecycle() {
-        let doc=json!({"runtime":{"adapter_id":"opencode.server"},"native_session":{"open":true,"capability_revision":3,"commands":[]}});
+    fn a_selected_compact_runs_as_the_kernel_operation() {
+        // pi.rpc exposes compaction as a provider operation, so a selected
+        // `/compact` is dispatched natively rather than re-entering the model as
+        // an ordinary message. (Upstream Muteki also had an engine whose compact
+        // was driven by Muteki itself; that engine is gone, and with it the
+        // manual-lifecycle branch this test used to cover.)
+        let doc=json!({"runtime":{"adapter_id":"pi.rpc"},"native_session":{"open":true,"capability_revision":3,"commands":[]}});
         let selected=json!({"text":"/compact","runtime_capability":{"name":"compact","revision":3,"invocable":true,"invocation":{"wire_text":"/compact"}}});
-        assert!(invocation(&doc,&selected).unwrap().is_none());
+        let row=invocation(&doc,&selected).unwrap().expect("a selected compact is a native operation");
+        assert_eq!(row["name"],"compact");
+        assert_eq!(row["operation"],true);
     }
 }
 

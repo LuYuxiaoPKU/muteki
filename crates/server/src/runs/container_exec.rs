@@ -5037,7 +5037,8 @@ mod tests {
             .put(
                 "credential_accounts",
                 "gw-test",
-                &json!({"id":"gw-test","engine":"claude","secret":"synthetic-gw-secret"}),
+                &json!({"id":"gw-test","engine":"pi","secret":"synthetic-gw-secret",
+                        "base_url":"https://example.invalid/v1","default_model":"glm-5"}),
             )
             .unwrap();
         let state = AppState::new(store);
@@ -5078,7 +5079,7 @@ mod tests {
             &state,
             &handle,
             "solver-1",
-            "claude",
+            "pi",
             "account:gw-test",
             None,
             &[],
@@ -5105,7 +5106,7 @@ mod tests {
             &state,
             &handle,
             "solver-1",
-            "claude",
+            "pi",
             "account:gw-test",
             None,
             &[],

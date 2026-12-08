@@ -688,14 +688,21 @@ mod tests {
     #[test]
     fn native_targets_route_system_ids_and_native_runtimes_only() {
         let store = Store::open(":memory:").unwrap();
-        store.put("credential_accounts", "work", &json!({"account_id":"work","engine":"claude","secret":"s"})).unwrap();
+        store.put("credential_accounts", "work", &json!({"account_id":"work","engine":"pi","secret":"s"})).unwrap();
         store.put("credential_accounts", "api", &json!({"account_id":"api","engine":"api","secret":"s"})).unwrap();
-        let codex = runtime_api::default_runtime_key("codex").unwrap();
-        assert_eq!(native_target(&store, "system:codex", &json!({})), Some(codex.clone()));
+        // The kernel engine resolves to its default runtime without being asked.
+        let pi = runtime_api::default_runtime_key("pi").unwrap();
+        assert_eq!(native_target(&store, "system:pi", &json!({})), Some(pi.clone()));
+        // An engine this build does not have resolves to no runtime at all, even
+        // with an explicit runtime name.
+        assert_eq!(native_target(&store, "system:codex", &json!({})), None);
         assert_eq!(native_target(&store, "system:openai", &json!({})), None);
-        assert_eq!(native_target(&store, "account:work", &json!({"runtime_instance":"claude-http:text"})), None);
-        assert_eq!(native_target(&store, "account:work", &json!({"runtime_instance":"claude.sdk:default"})), Some("claude.sdk:default".into()));
-        assert_eq!(native_target(&store, "account:api", &json!({"runtime_instance":"claude.sdk:default"})), None);
+        assert_eq!(native_target(&store, "system:codex", &json!({"runtime_instance":"codex.app_server:default"})), None);
+        // A runtime this build does not have is not a native target.
+        assert_eq!(native_target(&store, "account:work", &json!({"runtime_instance":"pi-http:text"})), None);
+        assert_eq!(native_target(&store, "account:work", &json!({"runtime_instance":"pi.rpc:default"})), Some("pi.rpc:default".into()));
+        // An account registered for a non-engine target keeps no native runtime.
+        assert_eq!(native_target(&store, "account:api", &json!({"runtime_instance":"pi.rpc:default"})), None);
     }
 
     #[test]
@@ -717,24 +724,26 @@ mod tests {
     #[tokio::test]
     async fn system_rows_project_catalogs_and_tests() {
         let store = Store::open(":memory:").unwrap();
-        let key = runtime_api::default_runtime_key("codex").unwrap();
-        store.put("model_catalogs", &format!("native:system:codex|{key}"), &json!({
-            "credential_id":"system:codex","runtime_instance":key,"source":runtime_api::NATIVE_CATALOG_SOURCE,
-            "discovered_models":[{"id":"gpt-x","label":"GPT X"},{"id":"gpt-y","label":"GPT Y"}],
-            "verified_models":["gpt-y"],"default_model":"gpt-x"})).unwrap();
-        store.put("model_test_results", &format!("system:codex|{key}"), &json!({
-            "credential_id":"system:codex","runtime_instance":key,"ok":true,"tested_at":1.0,"model":"gpt-y"})).unwrap();
+        let key = runtime_api::default_runtime_key("pi").unwrap();
+        store.put("model_catalogs", &format!("native:system:pi|{key}"), &json!({
+            "credential_id":"system:pi","runtime_instance":key,"source":runtime_api::NATIVE_CATALOG_SOURCE,
+            "discovered_models":[{"id":"glm-x","label":"GLM X"},{"id":"glm-y","label":"GLM Y"}],
+            "verified_models":["glm-y"],"default_model":"glm-x"})).unwrap();
+        store.put("model_test_results", &format!("system:pi|{key}"), &json!({
+            "credential_id":"system:pi","runtime_instance":key,"ok":true,"tested_at":1.0,"model":"glm-y"})).unwrap();
         let rows = system_rows(&store, &BTreeMap::new(), false).await;
-        let codex = rows.iter().find(|r| r["id"] == "system:codex").unwrap();
-        assert_eq!(codex["source"], "system");
-        assert_eq!(codex["credential_format"], "host_login");
-        assert_eq!(codex["status"], "ready");
-        assert_eq!(codex["default_model"], "gpt-x");
-        assert_eq!(codex["models"][0], "gpt-y");
-        assert_eq!(codex["model_catalog"]["discovered_models"][1]["label"], "GPT Y");
-        assert_eq!(codex["candidate_models"].as_array().unwrap().len(), 2);
-        assert!(codex["model_catalogs"][&key].is_object());
-        assert!(codex["last_tests"][&key].is_object());
-        assert!(rows.iter().all(|r| r["engine"] != "openai"));
+        let pi = rows.iter().find(|r| r["id"] == "system:pi").unwrap();
+        assert_eq!(pi["source"], "system");
+        assert_eq!(pi["credential_format"], "host_login");
+        assert_eq!(pi["status"], "ready");
+        assert_eq!(pi["default_model"], "glm-x");
+        assert_eq!(pi["models"][0], "glm-y");
+        assert_eq!(pi["model_catalog"]["discovered_models"][1]["label"], "GLM Y");
+        assert_eq!(pi["candidate_models"].as_array().unwrap().len(), 2);
+        assert!(pi["model_catalogs"][&key].is_object());
+        assert!(pi["last_tests"][&key].is_object());
+        // One system row per declared engine, and only the kernel engine is declared.
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows.iter().all(|r| r["engine"] == "pi"));
     }
 }

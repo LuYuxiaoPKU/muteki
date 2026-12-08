@@ -1,0 +1,31 @@
+# Paths this build removes from upstream Muteki.
+#
+# Consumed by scripts/replay-deletions.sh after `git merge upstream/main`: an
+# upstream merge can resurrect a deleted file (or leave a modify/delete
+# conflict), and replaying this list converges the tree back to pi-only.
+#
+# Format: one path per line, relative to the repository root. `#` starts a
+# comment, blank lines are ignored. A path may be a file or a directory.
+#
+# MANIFEST.md section X explains why each group is gone.
+
+# --- X1 · Muteki-owned native drivers -------------------------------------
+# The per-engine transports (Cursor SDK REST client, Droid/OpenCode ACP,
+# Kimi local server, OMP RPC v2, AGY children, live controls). They are the
+# "other agents' entry points": none of them can run an engine this build
+# declares, and every one of them is a merge surface against an upstream
+# runtime we do not ship.
+crates/server/src/agent_runtime/native_drivers.rs
+crates/server/src/agent_runtime/native_drivers
+
+# --- X2 · Cursor SDK worker package ---------------------------------------
+# The Node shim that speaks the Cursor SDK over stdio, plus its build/patch
+# scripts and tests. Nothing in a pi-only build can spawn it.
+packages/cursor-sdk-worker
+
+# --- X3 · Engine-specific worker-bootstrap assets -------------------------
+# Files copied into the worker image to bootstrap one removed engine offline.
+docker/worker/offline_acp_bridge.py
+docker/worker/omp_offline_config.yml
+docker/worker/kimi_offline_agent.md
+docker/worker/grok_offline_agent.md

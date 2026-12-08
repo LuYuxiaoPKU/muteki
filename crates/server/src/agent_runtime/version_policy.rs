@@ -56,94 +56,19 @@ impl BaselineSpec {
     }
 }
 
+/// The engine baselines this build enforces.
+///
+/// pi-only: `baseline_version()` indexes this engine into
+/// `minimum_versions.json`, so an engine listed here without a matching entry
+/// there would panic. One engine, one entry, one source of truth.
 pub const BASELINE_SPECS: &[BaselineSpec] = &[
-    BaselineSpec {
-        engine: "codex",
-        display_name: "Codex",
-        upgrade_command: "npm install -g @openai/codex@latest",
-        alt_upgrade_command: "",
-        upgrade_note: "升级本机 Codex CLI 后在设置中点击「重新检测」即可解除限制。",
-        container_upgrade_note: "容器模式下请拉取或重新构建包含新版 Codex CLI 的 muteki-worker 镜像。",
-    },
-    BaselineSpec {
-        engine: "claude",
-        display_name: "Claude Code",
-        upgrade_command: "claude update",
-        alt_upgrade_command: "npm install -g @anthropic-ai/claude-code@latest",
-        upgrade_note: "可执行 `claude update` 或通过 npm 全局更新 `@anthropic-ai/claude-code`。",
-        container_upgrade_note: "容器镜像内 Claude Code 低于基准版本时，请更新或重构建 muteki-worker 镜像，或临时切换为「本机直跑」。",
-    },
-    BaselineSpec {
-        engine: "cursor",
-        display_name: "Cursor Agent",
-        upgrade_command: "curl https://cursor.com/install -fsS | bash",
-        alt_upgrade_command: "",
-        upgrade_note: "Cursor CLI (`cursor-agent`) 采用日期构建号（YYYY.MM.DD-sha），重新运行官方安装脚本即可升级。",
-        container_upgrade_note: "容器模式下请更新 muteki-worker 镜像中的 cursor-agent 版本，或切换为「本机直跑」。",
-    },
-    BaselineSpec {
-        engine: "grok",
-        display_name: "Grok CLI",
-        upgrade_command: "grok update",
-        alt_upgrade_command: "",
-        upgrade_note: "执行 `grok update` 升级本机 Grok CLI 至最低基准版本及以上。",
-        container_upgrade_note: "容器镜像内 Grok CLI 低于基准版本时，请更新 muteki-worker 镜像或切换为「本机直跑」。",
-    },
-    BaselineSpec {
-        engine: "opencode",
-        display_name: "OpenCode",
-        upgrade_command: "npm install -g @opencode/cli@latest",
-        alt_upgrade_command: "",
-        upgrade_note: "仅支持 OpenCode 2.x 及以上；请升级 `@opencode/cli`。",
-        container_upgrade_note: "容器模式下请更新 muteki-worker 镜像中的 `@opencode/cli`。",
-    },
     BaselineSpec {
         engine: "pi",
         display_name: "Pi",
-        upgrade_command: "npm install -g @earendil-works/pi-coding-agent@latest",
-        alt_upgrade_command: "",
-        upgrade_note: "执行 npm 全局升级 `@earendil-works/pi-coding-agent` 至基准版本及以上。",
-        container_upgrade_note: "容器镜像内 Pi 低于基准版本时，请更新 muteki-worker 镜像或切换为「本机直跑」。",
-    },
-    BaselineSpec {
-        engine: "kimi",
-        display_name: "Kimi Code",
-        upgrade_command: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash",
-        alt_upgrade_command: "uv tool upgrade kimi-cli",
-        upgrade_note: "运行官方安装脚本或 `uv tool upgrade kimi-cli` 升级 Kimi CLI。",
-        container_upgrade_note: "容器模式下请更新 muteki-worker 镜像中的 Kimi CLI。",
-    },
-    BaselineSpec {
-        engine: "omp",
-        display_name: "Oh My Pi",
-        upgrade_command: "omp update",
-        alt_upgrade_command: "",
-        upgrade_note: "执行 `omp update` 升级 Oh My Pi CLI。",
-        container_upgrade_note: "容器模式下请更新 muteki-worker 镜像中的 omp CLI。",
-    },
-    BaselineSpec {
-        engine: "devin",
-        display_name: "Devin CLI",
-        upgrade_command: "devin update",
-        alt_upgrade_command: "",
-        upgrade_note: "执行 `devin update` 升级本机 Devin CLI。",
-        container_upgrade_note: "Devin CLI 默认在本机直跑环境运行；容器镜像若未内置请切换为「本机直跑」。",
-    },
-    BaselineSpec {
-        engine: "droid",
-        display_name: "Factory Droid",
-        upgrade_command: "npm install -g droid@latest",
-        alt_upgrade_command: "curl -fsSL https://app.factory.ai/cli | sh",
-        upgrade_note: "升级 Factory Droid CLI 至最低基准版本及以上。",
-        container_upgrade_note: "容器镜像内 Droid CLI 低于基准版本时，请更新 muteki-worker 镜像或切换为「本机直跑」。",
-    },
-    BaselineSpec {
-        engine: "agy",
-        display_name: "Antigravity",
-        upgrade_command: "agy update",
-        alt_upgrade_command: "",
-        upgrade_note: "Antigravity 用于对话与 SRC 模式主控 Agent（不作为出战 Worker）；低于基准时请执行 `agy update`。",
-        container_upgrade_note: "Antigravity 仅用于宿主机对话与 SRC 模式，不进入出战 Worker 容器。",
+        upgrade_command: "pi-kernel/scripts/pi-sync.sh 1.7.0",
+        alt_upgrade_command: "npm install -g @earendil-works/pi-coding-agent@latest",
+        upgrade_note: "本构建的内核 Pi 由仓库自带运行时提供：改 `pi-kernel/pi.lock.json` 的版本后执行 `pi-kernel/scripts/pi-sync.sh`，再用 `pi-kernel/compat/probe.sh` 验证协议兼容性。",
+        container_upgrade_note: "容器模式请更新 muteki-worker 镜像中的 Pi 版本，或切换为「本机直跑」。",
     },
 ];
 

@@ -70,21 +70,10 @@ RUN --mount=type=cache,target=/root/.npm \
       agent-browser@0.41.0 playwright@1.64.1 && \
     npm list -g --depth=0 --json > /opt/muteki/npm-packages.json
 USER kali
-RUN CURSOR_VERSION="$(python3 -c 'import json; print(next(r["version"] for r in json.load(open("/opt/muteki/engines.json")) if r["engine"] == "cursor"))')" && \
-    OMP_VERSION="$(python3 -c 'import json; print(next(r["version"] for r in json.load(open("/opt/muteki/engines.json")) if r["engine"] == "omp"))')" && \
-    case "$TARGETARCH" in amd64) arch=x64;; arm64) arch=arm64;; *) exit 2;; esac && \
-    mkdir -p /home/kali/.local/bin /home/kali/.local/share/cursor-agent && \
-    curl -fsSL --retry 3 "https://downloads.cursor.com/lab/${CURSOR_VERSION}/linux/${arch}/agent-cli-package.tar.gz" -o /tmp/cursor.tar.gz && \
-    sha256sum /tmp/cursor.tar.gz > /home/kali/.local/share/cursor-agent/archive.sha256 && \
-    tar -xzf /tmp/cursor.tar.gz --strip-components=1 -C /home/kali/.local/share/cursor-agent && \
-    ln -s /home/kali/.local/share/cursor-agent/cursor-agent /home/kali/.local/bin/cursor-agent && \
-    rm /tmp/cursor.tar.gz && /home/kali/.local/bin/cursor-agent --version && \
-    curl -fsSL --retry 3 "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-${arch}" -o /home/kali/.local/bin/omp && \
-    chmod 0755 /home/kali/.local/bin/omp && /home/kali/.local/bin/omp --version
-RUN GROK_VERSION="$(python3 -c 'import json; print(next(r["version"] for r in json.load(open("/opt/muteki/engines.json")) if r["engine"] == "grok"))')" && \
-    curl -fsSL --retry 3 https://x.ai/cli/install.sh -o /tmp/grok-install.sh && \
-    bash /tmp/grok-install.sh "$GROK_VERSION" && rm /tmp/grok-install.sh && \
-    /home/kali/.grok/bin/grok --version
+# pi-only build: `engines.json` names one engine, so the npm install above is the
+# whole engine provisioning step. Upstream Muteki fetched Cursor, OMP and Grok
+# from their own release channels here; those engines have no descriptor in this
+# build and their version lookups would fail.
 USER root
 COPY --from=knowledge /home/kali/knowledges/ /home/kali/knowledges/
 COPY --from=knowledge /home/kali/pocs/ /home/kali/pocs/
@@ -105,7 +94,6 @@ RUN mkdir -p /usr/share/chisel-common-binaries && \
     file /usr/share/chisel-common-binaries/chisel-linux-arm64 | grep -Eq 'ARM aarch64.*statically linked' && \
     rm /tmp/chisel-amd64.gz /tmp/chisel-arm64.gz
 COPY runtime_agent-${TARGETARCH} /opt/muteki/runtime_agent
-COPY offline_acp_bridge.py omp_offline_config.yml kimi_offline_agent.md grok_offline_agent.md /opt/muteki/
 COPY browser_coord.py /opt/muteki/browser_coord.py
 COPY agent-browser.SKILL.md /opt/muteki/agent-browser/SKILL.md
 COPY AGENTS.curated.md /opt/muteki/AGENTS.md
