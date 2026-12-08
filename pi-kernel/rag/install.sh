@@ -126,13 +126,14 @@ build_one() { # build_one <label> <file> <dir> <skip> [absolute]
 }
 
 if [ "$check" -eq 1 ]; then
-  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$rag_dir/index.sqlite" --check
+  status=0
+  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$rag_dir/index.sqlite" --check || status=1
   while IFS="$(printf '\t')" read -r label dir skip; do
     [ -n "$label" ] || continue
     printf '%s: ' "$label"
-    "$node_bin/node" --no-warnings "$builder" --root "$dir" --out "$rag_dir/$label.sqlite" --check || true
+    "$node_bin/node" --no-warnings "$builder" --root "$dir" --out "$rag_dir/$label.sqlite" --check || status=1
   done < "$corpora_file"
-  exit 0
+  exit "$status"
 fi
 
 if [ ! -x "$home_dir/bin/pi" ] && [ "$source_root" = "$repo" ]; then
