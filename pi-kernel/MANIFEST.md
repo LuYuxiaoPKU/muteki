@@ -193,11 +193,13 @@ back after a merge.
   only in a source checkout. A missing `pi-home` now fails packaging instead of
   silently producing a bundle that cannot run (`MUTEKI_ALLOW_MISSING_KERNEL_PI=1`
   opts out for deliberately unprovisioned development builds).
-- **not covered** the container worker image still installs pi from npm
-  (`docker/worker/engines.json`, pinned to the same version). It is a separate
-  deployable with its own isolation boundary; switching it to the vendored build
-  is a later change, and `release.json`/`BUILD_INFO.json` keep the two
-  traceable.
+- **container image** the Worker image builds the same vendored source in a
+  `pi-source` stage (`docker/worker/Dockerfile`) and installs it at
+  `/opt/pi-kernel/pi-home`, with `/usr/local/bin/pi` pointing at the launcher;
+  `docker/worker/engines.json` now declares the version to satisfy rather than an
+  npm package to install, and `scripts/stage_worker_pi_source.sh` puts the tree in
+  the build context (which stays `docker/worker/`). `release-images.yml` runs the
+  same staging step.
 
 ---
 

@@ -40,6 +40,15 @@ RUN case "$TARGETARCH" in amd64) arch=x64;; arm64) arch=arm64;; *) exit 2;; esac
     tar -xJf "$archive" -C /usr/local --strip-components=1 && \
     rm "$archive" node-shasums && node --version
 
+# The engine runtime is a build of the vendored source, not an npm install
+# (MANIFEST K3/K5). `docker/worker/build.sh` and the release workflow stage
+# `.pi-source/` with exactly the layout pi-build.sh expects.
+FROM node-base AS pi-source
+COPY .pi-source/ /opt/muteki/pi-source/
+RUN sh /opt/muteki/pi-source/pi-kernel/scripts/pi-build.sh && \
+    rm -rf /opt/muteki/pi-source/pi-kernel/pi-home/build && \
+    /opt/muteki/pi-source/pi-kernel/pi-home/bin/pi --version
+
 FROM worker-base AS knowledge
 COPY wordlists/ctf-micro/ /usr/share/wordlists/ctf-micro/
 RUN set -eu; \
@@ -66,14 +75,24 @@ RUN --mount=type=cache,target=/root/.npm \
     npm install -g --registry "$NPM_REGISTRY" --foreground-scripts --loglevel=info \
       --fetch-timeout=120000 --fetch-retries=2 \
       --allow-scripts=agent-browser,@google/genai,protobufjs \
-      $(python3 -c 'import json; print(" ".join(r["npm_package"]+"@"+r["version"] for r in json.load(open("/opt/muteki/engines.json")) if "npm_package" in r))') \
       agent-browser@0.41.0 playwright@1.64.1 && \
     npm list -g --depth=0 --json > /opt/muteki/npm-packages.json
+# Upstream Muteki fetched Cursor, OMP and Grok from their own release channels
+# here; those engines have no descriptor in this build, so their version lookups
+# would fail (MANIFEST K3/K5).
+# The engine itself comes from the `pi-source` stage: `engines.json` declares the
+# version the image must satisfy, not an npm package to install.
+COPY --from=pi-source /opt/muteki/pi-source/pi-kernel/pi-home /opt/pi-kernel/pi-home
+# `node-path` records the node a build ran on so a packaged bundle can carry its
+# own runtime. The source build ran on the builder's node, which means nothing
+# here, so point the launcher at this image's node instead.
+RUN mkdir -p /opt/pi-kernel/pi-home/agent /opt/pi-kernel/pi-home/tmp && \
+    printf '%s\n' "$(dirname -- "$(command -v node)")" > /opt/pi-kernel/pi-home/node-path && \
+    chown -R kali:kali /opt/pi-kernel/pi-home/agent /opt/pi-kernel/pi-home/tmp && \
+    chmod 0700 /opt/pi-kernel/pi-home/agent /opt/pi-kernel/pi-home/tmp && \
+    ln -sfn /opt/pi-kernel/pi-home/bin/pi /usr/local/bin/pi && \
+    pi --version
 USER kali
-# pi-only build: `engines.json` names one engine, so the npm install above is the
-# whole engine provisioning step. Upstream Muteki fetched Cursor, OMP and Grok
-# from their own release channels here; those engines have no descriptor in this
-# build and their version lookups would fail.
 USER root
 COPY --from=knowledge /home/kali/knowledges/ /home/kali/knowledges/
 COPY --from=knowledge /home/kali/pocs/ /home/kali/pocs/

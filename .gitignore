@@ -21,6 +21,9 @@ __pycache__/
 .playwright-cli/
 output/
 docker/worker*/runtime_agent-*
+# Worker image build context: the vendored pi source staged by
+# scripts/stage_worker_pi_source.sh (the source of truth is vendor/upstream-pi).
+docker/worker/.pi-source/
 cmd/runtime-agent/runtime-agent
 docker/worker*/.last-engine-versions.txt
 docker/web/web-release.tar.gz

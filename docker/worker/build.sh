@@ -16,6 +16,10 @@ TAG="${REPO_IMAGE}:latest"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 python3 "$REPO/scripts/prepare_worker_capabilities.py"
+# The engine runtime is built from the vendored source inside the image, so the
+# source has to be in the build context (the context stays docker/worker).
+"$REPO/scripts/stage_worker_pi_source.sh"
+trap '"$REPO/scripts/stage_worker_pi_source.sh" --clean' EXIT
 
 echo ">> [1/3] cross-compiling runtime-agent (linux/$ARCH, static)..."
 RUNTIME_AGENT="$HERE/runtime_agent-$ARCH"

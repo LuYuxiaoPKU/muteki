@@ -115,6 +115,7 @@ jobs:
             go build -C cmd/runtime-agent -trimpath -ldflags="-s -w" \
               -o "$GITHUB_WORKSPACE/docker/worker/runtime_agent-$TARGET_ARCH" .
           python3 scripts/prepare_worker_capabilities.py
+          scripts/stage_worker_pi_source.sh
           mkdir -p image-evidence
           df -B1 > image-evidence/disk-before.txt
           (while sleep 10; do date -u; df -B1 "$GITHUB_WORKSPACE"; done) > image-evidence/disk-samples.txt &

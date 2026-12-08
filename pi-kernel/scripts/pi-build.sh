@@ -24,17 +24,22 @@ PACKAGES="telemetry schema chord tui codemode mcp ai durable env agent coding-ag
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 
+# The build runs inside the Worker image too, where only node is guaranteed:
+# JSON is parsed with node, and the tree is copied with `cp`, not `rsync`.
 lock_value() { # lock_value <dotted.key>
-  python3 - "$lock" "$1" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-value = data
-for part in sys.argv[2].split("."):
-    if not isinstance(value, dict) or part not in value:
-        sys.exit(f"pi.lock.json has no {sys.argv[2]}")
-    value = value[part]
-print(value)
-PY
+  "$node_bin/node" -e '
+    const fs = require("node:fs");
+    const [file, path] = process.argv.slice(1);
+    let value = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const part of path.split(".")) {
+      if (value === null || typeof value !== "object" || !(part in value)) {
+        console.error(`pi.lock.json has no ${path}`);
+        process.exit(1);
+      }
+      value = value[part];
+    }
+    process.stdout.write(String(value));
+  ' "$lock" "$1"
 }
 
 # The node that will run the built bundle. It is recorded in pi-home/node-path,
@@ -58,6 +63,11 @@ node_version_ok() { # node_version_ok <bindir>
 }
 
 main() {
+  node_bin=$(find_node) || { printf 'pi-build: node >= 22.19 is required (set PI_KERNEL_NODE)\n' >&2; exit 1; }
+  node_version_ok "$node_bin" || { printf 'pi-build: %s is older than node 22.19\n' "$node_bin" >&2; exit 1; }
+  PATH=$node_bin:$PATH
+  export PATH
+
   version=$(lock_value version)
   commit=$(lock_value source.commit)
 
@@ -67,21 +77,20 @@ main() {
   }
   [ -f "$harness/package.json" ] || { printf 'pi-build: %s/package.json is missing\n' "${harness#$root/}" >&2; exit 1; }
 
-  node_bin=$(find_node) || { printf 'pi-build: node >= 22.19 is required (set PI_KERNEL_NODE)\n' >&2; exit 1; }
-  node_version_ok "$node_bin" || { printf 'pi-build: %s is older than node 22.19\n' "$node_bin" >&2; exit 1; }
-  PATH=$node_bin:$PATH
-  export PATH
-
   scratch=$home_dir/build/$version
   stage=$home_dir/build/stage-$version
   release=$home_dir/install/releases/$version
 
   if [ "$clean" -eq 1 ]; then rm -rf "$scratch"; fi
   rm -rf "$stage" "$release.tmp"
-  mkdir -p "$scratch" "$stage" "$home_dir/install/releases" "$home_dir/tmp"
+  mkdir -p "$home_dir/install/releases" "$home_dir/tmp"
 
   printf '== vendor -> scratch\n' >&2
-  rsync -a --delete "$vendor/" "$scratch/"
+  # A fresh copy every time: `cp` (the Worker image has no rsync) cannot prune
+  # stale files, so the scratch tree starts empty.
+  rm -rf "$scratch"
+  mkdir -p "$scratch" "$stage"
+  cp -a "$vendor/." "$scratch/"
   cp "$harness/package.json" "$scratch/package.json"
   # `--legacy-peer-deps`: npm's peer-set builder crashes on this workspace graph
   # (`Cannot read properties of null (reading 'edgesOut')` in arborist's
@@ -143,7 +152,7 @@ main() {
   done
   for pkg in $PACKAGES; do
     [ "$pkg" = coding-agent ] && continue
-    name=$(cat "$scratch/packages/$pkg/package.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["name"])')
+    name=$("$node_bin/node" -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).name)' "$scratch/packages/$pkg/package.json")
     dest=$stage/node_modules/$name
     mkdir -p "$dest"
     cp -a "$scratch/packages/$pkg/package.json" "$dest/package.json"
