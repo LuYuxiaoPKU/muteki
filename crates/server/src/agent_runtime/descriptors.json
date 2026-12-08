@@ -3387,6 +3387,7 @@
    "env_keys": [
     "DEEPSEEK_API_KEY",
     "DEEPSEEK_API_KEY_FILE",
+    "DEEPSEEK_BASE_URL",
     "DSH_HOME",
     "DSH_PERMISSION_MODE"
    ],

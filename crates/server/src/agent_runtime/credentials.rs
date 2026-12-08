@@ -847,6 +847,30 @@ pub async fn resolve(
                 }
             }
         }
+        // The kernel takes its provider from the launch environment. A
+        // registered account therefore lands as `DEEPSEEK_API_KEY`, and an
+        // account with its own endpoint also sets `DEEPSEEK_BASE_URL` — the
+        // Anthropic-compatible base the kernel's provider expects, e.g.
+        // `https://api.deepseek.com/anthropic`. `_FILE` indirection is
+        // `system()`'s job; here the value is already materialized.
+        "dsh" => {
+            if let Some(secret) = &secret {
+                set("DEEPSEEK_API_KEY", secret.clone());
+            }
+            if let Some(url) = &base_url {
+                set("DEEPSEEK_BASE_URL", url.clone());
+            }
+            // The model catalog is plugin config inside the kernel, not an
+            // environment variable: muteki names the ids here and turns them
+            // into a launch patch (see native_chat's provider overlay).
+            let mut seen = std::collections::HashSet::new();
+            let models: Vec<&str> = row["models"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).map(str::trim)
+                .filter(|model| !model.is_empty() && seen.insert(*model)).collect();
+            if !models.is_empty() && let Ok(ids) = serde_json::to_string(&models) {
+                set("MUTEKI_DSH_MODELS", ids);
+            }
+        }
         "grok" => match &secret {
             Some(secret) => {
                 set("XAI_API_KEY", secret.clone());
@@ -979,6 +1003,14 @@ pub async fn resolve(
         .map(|key| (key.to_owned(), String::new()))
         .collect();
     out.extend(env);
+    if name == "dsh" {
+        // The reset overlay blanks every key the account does not set, which is
+        // right for the CLIs (they read an empty value as unset) but not for the
+        // kernel: it treats a present variable as configured, so an empty
+        // `DEEPSEEK_BASE_URL` fails its URL parse and the session cannot start.
+        // Absence is the only correct "not configured" for these.
+        out.retain(|(_, value)| !value.is_empty());
+    }
     if let Some(revision) = row["revision"].as_str() {
         out.push(("MUTEKI_CREDENTIAL_CONFIGURATION_REVISION".into(),revision.into()));
     }
@@ -1060,6 +1092,26 @@ mod tests {
         assert_eq!(error.code, "credential.system_login_only");
         let error = resolve(&store, &state, find("claude").unwrap(), "account:missing", None).await.unwrap_err();
         assert_eq!(error.code, "credential.unavailable");
+    }
+
+    #[tokio::test]
+    async fn a_dsh_account_hands_the_kernel_its_key_and_endpoint() {
+        let store = Store::open(":memory:").unwrap();
+        store.put("credential_accounts", "deepseek", &json!({"id":"deepseek","account_id":"deepseek","engine":"dsh","secret":"synthetic","base_url":"https://api.example.invalid/anthropic","models":["Auto","deepseek-v4-flash"]})).unwrap();
+        let state = std::env::temp_dir().join(format!("muteki-cred-{}", uuid::Uuid::new_v4()));
+        let resolved = resolve(&store, &state, find("dsh").unwrap(), "account:deepseek", None).await.unwrap();
+        assert_eq!(resolved.credential_id, "account:deepseek");
+        let last = |key: &str| resolved.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        // The kernel reads both from its launch environment; nothing else about
+        // the account reaches it, and the API key never lands on disk here.
+        assert_eq!(last("DEEPSEEK_API_KEY"), Some("synthetic"));
+        assert_eq!(last("DEEPSEEK_BASE_URL"), Some("https://api.example.invalid/anthropic"));
+        // The catalog the account names is handed over for the launch patch;
+        // the kernel cannot read it from the environment.
+        assert_eq!(last("MUTEKI_DSH_MODELS"), Some(r#"["Auto","deepseek-v4-flash"]"#));
+        // The kernel reads a present variable as configured, so the reset
+        // overlay's empty DSH_HOME/DEEPSEEK_BASE_URL must not reach it.
+        assert!(resolved.env.iter().all(|(_, value)| !value.is_empty()));
     }
 
     #[tokio::test]

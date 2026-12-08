@@ -594,6 +594,13 @@ async fn configure_family(agent:&AcpAgent,setup:&Setup<'_>,session:&acp::Session
             setup.native_mode(session,match permission{"auto-accept-edits"=>"accept-edits","auto"=>"auto",_=>"default"}).await?;
         }
         "omp"=>{if let Some(model)=&setup.opts.model{select("model",model).await?;}if let Some(effort)=effort{select("thinking",effort).await?;}}
+        "dsh"=>{
+            // dsh advertises its catalog as `["<provider>","<model>"]` values and
+            // applies one only through the model config option. A value it did
+            // not advertise is refused here instead of silently running the
+            // default, which would look like a working session on another model.
+            if let Some(model)=&setup.opts.model{select("model",model).await?;}
+        }
         "devin"=>{
             if effort.is_some(){return Err(AgentError::Protocol("Devin uses model variants instead of separate effort".into()));}
             if let Some(model)=&setup.opts.model{configure_devin_model(agent,setup,session,model).await?;}

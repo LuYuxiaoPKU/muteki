@@ -639,6 +639,25 @@ impl Pool {
                     {
                         launch_env.push(("MUTEKI_ROLE_PROMPT".into(), instructions.to_owned()));
                     }
+                    // A credential that names its own endpoint or models cannot
+                    // arrive as environment: the kernel reads both as plugin
+                    // config. muteki writes the equivalent patch overlay and
+                    // names it here; launcher flags precede app arguments.
+                    if let Some(patch) = request.env.iter().rev()
+                        .find(|(key, _)| key == MUTEKI_DSH_PATCH)
+                        .map(|(_, value)| value.trim())
+                        .filter(|value| !value.is_empty())
+                    {
+                        acp_args.extend(["--patch".to_owned(), patch.to_owned()]);
+                    }
+                    // The ACP model option only accepts the kernel's own values,
+                    // which are `["<provider>","<model>"]`; a bare catalog id is
+                    // that same model under the one provider this engine mounts.
+                    if let Some(model) = acp_model.as_deref().map(str::trim)
+                        .filter(|model| !model.is_empty() && !model.starts_with('['))
+                    {
+                        acp_model = serde_json::to_string(&[DSH_PROVIDER, model]).ok();
+                    }
                 }
                 let acp = Some(AcpAgent {
                     id: agent_id.to_owned(),
@@ -906,6 +925,20 @@ pub fn instruction_channel(adapter_id: &str) -> &'static str {
 /// system prompt. Project and user roots (`.dsh/skills`, `.agents/skills`,
 /// `$DSH_HOME/skills`) are scanned by the kernel on its own.
 pub fn skill_channel(adapter_id: &str) -> bool {
+    adapter_id == "dsh.acp"
+}
+
+/// Where a provider's model list this credential carries is named, so the
+/// kernel can start with that catalog instead of its built-in one.
+pub const MUTEKI_DSH_PATCH: &str = "MUTEKI_DSH_PATCH";
+
+/// The provider route the kernel's API-key adapter (`llm-deepseek` in its base
+/// bundle) registers. Model selections are that route plus a catalog id.
+const DSH_PROVIDER: &str = "deepseek-official";
+
+/// Engines whose launch takes config-shaped input rather than only environment:
+/// a provider catalog travels as a generated `--patch` overlay.
+pub fn patch_channel(adapter_id: &str) -> bool {
     adapter_id == "dsh.acp"
 }
 
