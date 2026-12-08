@@ -356,13 +356,14 @@ async fn resolve_with(
             source: "override",
         });
     }
-    if let Some(path) = kernel {
-        if !looks_bad(&path) && runs(&path).await {
-            return Ok(Resolved {
-                path,
-                source: "kernel",
-            });
-        }
+    if let Some(path) = kernel
+        && !looks_bad(&path)
+        && runs(&path).await
+    {
+        return Ok(Resolved {
+            path,
+            source: "kernel",
+        });
     }
     let spec = descriptor.binary;
     if let Some(value) = crate::shell_env::var(spec.env_override) {
