@@ -65,14 +65,14 @@ pub(super) async fn command(state: Arc<AppState>, envelope: &Value) -> Result<Re
                 return Err(fail(StatusCode::BAD_REQUEST,"credential.engine_invalid","Unknown credential engine"));
             }
             let format = payload["format"].as_str().unwrap_or("api_key");
-            if !matches!(format,"api_key" | "codex_auth_json") || format == "codex_auth_json" && engine != "codex" {
-                return Err(fail(StatusCode::BAD_REQUEST,"credential.format_invalid","Use api_key, or codex_auth_json for Codex"));
+            if format != "api_key" {
+                return Err(fail(StatusCode::BAD_REQUEST,"credential.format_invalid","Use api_key"));
             }
             let mut request = json!({"worker_engine":engine,"connection":payload["connection"].as_str().unwrap_or("official")});
             for field in ["create_only","expected_revision","base_url","provider","target_model","models","model_capabilities"] {
                 if let Some(value) = payload.get(field) { request[field] = value.clone(); }
             }
-            request[if format == "api_key" {"secret"}else{"codex_auth_json"}] = json!(if format == "api_key"{text.trim()}else{text});
+            request["secret"] = json!(text.trim());
             let id = envelope["aggregate_id"].as_str().unwrap_or("").to_owned();
             let Json(body) = crate::compat::put_credential_account(State(state.clone()),Path(id),Json(request)).await?;
             json!({"account":body["account"]})

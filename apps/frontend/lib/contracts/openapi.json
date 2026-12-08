@@ -12288,68 +12288,6 @@
         ]
       }
     },
-    "/api/usage/cursor-account": {
-      "get": {
-        "description": "Monthly limits and usage history of this host's Cursor CLI login.\n\nReads the macOS Keychain only after the user enables it in settings.",
-        "operationId": "cursor_account_usage_api_usage_cursor_account_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "days",
-            "required": false,
-            "schema": {
-              "default": 30,
-              "title": "Days",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "tz",
-            "required": false,
-            "schema": {
-              "default": "UTC",
-              "title": "Tz",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "refresh",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Refresh",
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Cursor Account Usage",
-        "tags": [
-          "usage"
-        ]
-      }
-    },
     "/api/usage/import-history": {
       "post": {
         "operationId": "import_history_api_usage_import_history_post",
@@ -12738,42 +12676,6 @@
           }
         },
         "summary": "Refresh Quota",
-        "tags": [
-          "usage"
-        ]
-      }
-    },
-    "/api/usage/settings": {
-      "get": {
-        "operationId": "usage_settings_api_usage_settings_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Usage Settings",
-        "tags": [
-          "usage"
-        ]
-      },
-      "put": {
-        "operationId": "update_usage_settings_api_usage_settings_put",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Update Usage Settings",
         "tags": [
           "usage"
         ]

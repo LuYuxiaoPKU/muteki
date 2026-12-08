@@ -197,51 +197,6 @@ pub async fn run_pass(s: &Arc<AppState>, at: f64) -> Vec<Value> {
     outcomes
 }
 
-/// The hold an exhausted account implies: the latest reset among the windows
-/// it has fully used, as the original Codex adapter derived it.
-pub(crate) fn exhausted_hold(windows: &[Value], turn: &str) -> Option<Value> {
-    let latest = windows
-        .iter()
-        .filter(|w| w["used_percent"].as_f64().is_some_and(|used| used >= 100.0))
-        .filter_map(|w| w["reset_at"].as_f64().map(|reset| (reset, w["kind"].as_str().unwrap_or(""))))
-        .max_by(|a, b| a.0.total_cmp(&b.0))?;
-    Some(json!({"turn_id": turn, "resets_at": latest.0, "kind": latest.1, "handled": false}))
-}
-
-/// Record `hold` when its turn is still the thread's latest, failed turn.
-fn place_hold(s: &AppState, tid: &str, v: &mut Value, hold: Value) -> bool {
-    let current = last_turn(v).is_some_and(|t| t["status"] == "failed" && t["turn_id"] == hold["turn_id"]);
-    if !current || archived(v) || v["thread"]["state"]["quota_hold"].is_object() {
-        return false;
-    }
-    let warning = json!({"kind": "rate_limit", "message": "已达到用量上限", "turn_id": hold["turn_id"],
-        "rate_limit": {"limited": true, "resets_at": hold["resets_at"], "kind": hold["kind"]}});
-    v["thread"]["state"]["quota_hold"] = hold;
-    chat::emit(s, tid, v, "core.runtime.warning", warning);
-    true
-}
-
-/// Codex app-server ends a turn the account cannot pay for as a plain failure:
-/// the vendored adapter keeps neither `codexErrorInfo` nor rate-limit pushes.
-/// The account's own windows, read right after, say whether quota was the cause.
-pub(crate) async fn hold_from_limits(s: Arc<AppState>, tid: String, turn: String, credential_id: String) {
-    let Ok(limits) = s.limits.read(&s, true, Some(&credential_id)).await else { return };
-    let hold = limits["accounts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["status"] == "ok" && row["stale"] != true)
-        .find_map(|row| exhausted_hold(row["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]), &turn));
-    let Some(hold) = hold else { return };
-    let _guard = s.chat.active.lock().await;
-    let Ok(mut v) = chat::load(&s, &tid) else { return };
-    if place_hold(&s, &tid, &mut v, hold)
-        && let Err(error) = chat::save(&s, &tid, &mut v)
-    {
-        tracing::error!(?error, thread = %tid, "Could not record a quota hold");
-    }
-}
-
 pub fn spawn_loop(s: Arc<AppState>) {
     tokio::spawn(async move {
         loop {
@@ -274,27 +229,6 @@ mod tests {
 
     async fn issue(s: &Arc<AppState>, tid: &str, id: &str, payload: Value) -> Result<Value, Failure> {
         dispatch(s, tid, json!({"command_id": id, "command_type": "conversation.thread.quota_resume", "payload": payload})).await
-    }
-
-    #[test]
-    fn exhausted_windows_place_a_hold_on_the_latest_failed_turn_only() {
-        let windows = vec![
-            json!({"id": "primary", "kind": "session", "used_percent": 100.0, "reset_at": 1_800.0}),
-            json!({"id": "secondary", "kind": "weekly", "used_percent": 100.0, "reset_at": 9_000.0}),
-        ];
-        let hold = exhausted_hold(&windows, "t1").unwrap();
-        assert_eq!((hold["resets_at"].as_f64(), hold["kind"].as_str()), (Some(9_000.0), Some("weekly")));
-        assert!(exhausted_hold(&[json!({"kind": "weekly", "used_percent": 99.0, "reset_at": 9_000.0})], "t1").is_none());
-
-        let s = state();
-        thread(&s, "q", json!({}), "completed", Value::Null);
-        let mut v = s.store.get(chat::COLLECTION, "q").unwrap().unwrap();
-        assert!(!place_hold(&s, "q", &mut v, hold.clone()), "a completed turn was not refused for quota");
-        thread(&s, "q", json!({}), "failed", Value::Null);
-        let mut v = s.store.get(chat::COLLECTION, "q").unwrap().unwrap();
-        assert!(!place_hold(&s, "q", &mut v, exhausted_hold(&windows, "older").unwrap()));
-        assert!(place_hold(&s, "q", &mut v, hold));
-        assert_eq!(v["thread"]["state"]["quota_hold"]["resets_at"], 9_000.0);
     }
 
     #[tokio::test]

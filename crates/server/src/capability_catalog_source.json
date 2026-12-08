@@ -6406,7 +6406,7 @@
     },
     "muteki_get_usage_and_quota": {
       "name": "muteki_get_usage_and_quota",
-      "description": "读取模型配额与限流（limits/quota）、Token 与费用消耗汇总（usage_summary）、明细记录（usage）、用量开关（usage_settings）及可选 Cursor 账号用量（cursor）。",
+      "description": "读取模型配额与限流（limits/quota）、Token 与费用消耗汇总（usage_summary）及明细记录（usage）。",
       "target_kind": "query",
       "command_type": null,
       "query_type": "workbench.usage_quota.get",
@@ -6419,14 +6419,12 @@
         "properties": {
           "section": {
             "type": "string",
-            "enum": ["all", "quota", "limits", "usage", "usage_summary", "usage_settings", "cursor"],
-            "description": "可选：读取子域，默认 all（不含大体积 usage 明细和 cursor，除非显式传 include_usage/include_cursor）。"
+            "enum": ["all", "quota", "limits", "usage", "usage_summary"],
+            "description": "可选：读取子域，默认 all（不含大体积 usage 明细，除非显式传 include_usage）。"
           },
-          "refresh": { "type": "boolean", "description": "仅对 limits/cursor：是否实时刷新缓存。" },
+          "refresh": { "type": "boolean", "description": "仅对 limits：是否实时刷新缓存。" },
           "include_usage": { "type": "boolean", "description": "section=\"all\" 时是否附带 usage 明细（默认限制 50 条）。" },
-          "include_cursor": { "type": "boolean", "description": "section=\"all\" 时是否附带 Cursor 用量统计。" },
           "days": { "type": "integer", "description": "可选：统计天数窗口。" },
-          "tz": { "type": "string", "description": "可选：Cursor 统计时区，默认 UTC。" },
           "limit": { "type": "integer" },
           "offset": { "type": "integer" },
           "engine": { "type": "string" },
@@ -6439,7 +6437,7 @@
     },
     "muteki_refresh_quota": {
       "name": "muteki_refresh_quota",
-      "description": "主动刷新指定凭据账号（或全部账号）的配额额度（action=\"refresh\"），或开关 Cursor 账号用量统计（action=\"update_usage_settings\"，需 Category::SettingsWrite）。",
+      "description": "主动刷新指定凭据账号（或全部账号）的配额额度。",
       "target_kind": "command",
       "command_type": "workbench.quota.refresh",
       "query_type": null,
@@ -6452,16 +6450,12 @@
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["refresh", "update_usage_settings"],
+            "enum": ["refresh"],
             "description": "默认 refresh。"
           },
           "account_id": {
             "type": "string",
-            "description": "action=\"refresh\" 时指定刷新目标账号 ID，省略则刷新全部 limits。"
-          },
-          "cursor_account_usage_enabled": {
-            "type": "boolean",
-            "description": "action=\"update_usage_settings\" 时必填。"
+            "description": "指定刷新目标账号 ID，省略则刷新全部 limits。"
           }
         },
         "additionalProperties": false

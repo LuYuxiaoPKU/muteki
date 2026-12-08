@@ -49,7 +49,7 @@ export function engineEffortLevels(catalog: Catalog, engine: Engine): string[] {
 }
 
 export function engineOf(value: string): Engine {
-  return String(value || "").trim().toLocaleLowerCase("en-US") || "claude";
+  return String(value || "").trim().toLocaleLowerCase("en-US") || "pi";
 }
 
 export function effortDefinition(

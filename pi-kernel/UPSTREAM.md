@@ -49,7 +49,7 @@ modify/delete conflict on a removed path is resolved by the script, not by hand.
 **Tier 3 — "collapse to the pi arm" edits.** Upstream files that carry one code
 path per engine. Each edit keeps the `pi` arm and deletes the rest, so the diff
 per file is a few contiguous blocks rather than a rewrite. They are enumerated in
-`MANIFEST.md` X4 — sixteen server files plus the Go worker — with the rule that
+`MANIFEST.md` X4 — the server, worker and frontend files below — with the rule that
 decides each one: a `match` over a value the descriptor table can only produce as
 `pi` goes, a lookup keyed on stored data stays (X4, N2).
 

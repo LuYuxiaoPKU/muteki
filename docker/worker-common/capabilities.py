@@ -25,17 +25,13 @@ def probe(binary):
         return {"available": False, "path": path, "error": str(error)}
 
 
-def version_key(engine, raw):
-    if engine == "cursor":
-        match = re.search(r"\b(\d{4})\.(\d{2})\.(\d{2})(?:-[a-z0-9]+)?\b", raw, re.I)
-        if match:
-            return tuple(int(part) for part in match.groups())
-    else:
-        match = re.search(r"\d+(?:\.\d+){1,3}(?:(?:a|b|alpha|beta|rc|dev)\d+)?(?:-[0-9a-z][0-9a-z._-]*)?", raw, re.I)
-        if match and re.fullmatch(r"\d+(?:\.\d+){1,3}", match[0]):
-            parts = tuple(int(part) for part in match[0].split("."))
-            return parts + (0,) * (4 - len(parts))
-    raise ValueError(f"{engine}: unsupported stable version {raw!r}")
+def version_key(raw):
+    """The kernel engine pins plain semver; a date-versioned engine is gone."""
+    match = re.search(r"\d+(?:\.\d+){1,3}(?:(?:a|b|alpha|beta|rc|dev)\d+)?(?:-[0-9a-z][0-9a-z._-]*)?", raw, re.I)
+    if match and re.fullmatch(r"\d+(?:\.\d+){1,3}", match[0]):
+        parts = tuple(int(part) for part in match[0].split("."))
+        return parts + (0,) * (4 - len(parts))
+    raise ValueError(f"unsupported stable version {raw!r}")
 
 
 def check_versions(engines, minimums, inventory=None):
@@ -44,11 +40,11 @@ def check_versions(engines, minimums, inventory=None):
         engine = row["engine"]
         minimum = minimums[engine]
         pinned = row["version"]
-        if version_key(engine, pinned) < version_key(engine, minimum):
+        if version_key(pinned) < version_key(minimum):
             errors.append(f"{engine}: pinned {pinned} is below minimum {minimum}")
         if inventory is not None:
             installed = inventory[engine]["version"]
-            if version_key(engine, installed) < version_key(engine, minimum):
+            if version_key(installed) < version_key(minimum):
                 errors.append(f"{engine}: installed {installed!r} is below minimum {minimum}")
     if errors:
         raise SystemExit("Worker version admission failed:\n" + "\n".join(errors))

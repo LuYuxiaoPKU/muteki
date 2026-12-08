@@ -589,19 +589,6 @@ pub(super) async fn query(state: &Arc<AppState>, envelope: &Value) -> Result<Val
                     .map_err(api_err)?;
                 out.insert("usage".into(), v);
             }
-            if matches!(section, "all" | "usage_settings") {
-                let Json(v) = crate::quota::usage_settings(State(state.clone())).await;
-                out.insert("usage_settings".into(), v);
-            }
-            if matches!(section, "cursor")
-                || (section == "all" && params["include_cursor"] == true)
-            {
-                let q = string_query(params, &["days", "tz", "refresh"]);
-                let Json(v) = crate::quota::cursor_account::read(State(state.clone()), Query(q))
-                    .await
-                    .map_err(api_err)?;
-                out.insert("cursor".into(), v);
-            }
             Ok(Value::Object(out))
         }
         "workbench.pricing.get" => {
@@ -1026,15 +1013,6 @@ pub(super) async fn command(state: Arc<AppState>, envelope: &Value) -> Result<Re
             complete_receipt(&state, envelope, scope_type, "local_pi", res)
         }
         "workbench.quota.refresh" => {
-            let action = payload["action"].as_str().unwrap_or("refresh");
-            if action == "update_usage_settings" {
-                let body = strip_keys(payload, &["action"]);
-                let Json(res) =
-                    crate::quota::put_usage_settings(State(state.clone()), Json(body))
-                        .await
-                        .map_err(api_err)?;
-                return complete_receipt(&state, envelope, scope_type, "usage_settings", res);
-            }
             let id = named(payload, &["account_id", "id"]);
             if id.is_empty() {
                 let mut q = HashMap::new();

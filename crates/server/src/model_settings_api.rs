@@ -682,11 +682,8 @@ async fn test_draft(State(state): State<Arc<AppState>>, Json(body): Json<Value>)
     if descriptor.identity.support_status != "supported" { return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Selected engine is temporarily unavailable")); }
     let keyless_custom = crate::compat::supports_keyless_custom_endpoint(engine)
         && crate::compat::has_valid_custom_base_url(&body);
-    if model.is_empty() || (!keyless_custom && text(&body,"secret").is_empty() && text(&body,"codex_auth_json").is_empty()) {
+    if model.is_empty() || (!keyless_custom && text(&body,"secret").is_empty()) {
         return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"Draft engine, model and credential material are required"));
-    }
-    if !text(&body,"codex_auth_json").is_empty() && engine != "codex" {
-        return Err(error(StatusCode::UNPROCESSABLE_ENTITY,"codex_auth_json is only valid for Codex"));
     }
     let settings = crate::settings_metadata::configuration(&state)?;
     let backend = body["backend"].as_str().filter(|value|!value.is_empty())

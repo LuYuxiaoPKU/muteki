@@ -668,7 +668,6 @@ pub fn dynamic_requirement(
             _ => Some(Requirement::Category(Category::SettingsWrite)),
         },
         "muteki_refresh_quota" => match arguments["action"].as_str().unwrap_or("refresh") {
-            "update_usage_settings" => Some(Requirement::Category(Category::SettingsWrite)),
             _ => Some(Requirement::Tier(Tier::Operate)),
         },
         "muteki_manage_runtime_instance" => {

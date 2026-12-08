@@ -204,6 +204,18 @@ and why nothing in a pi-only build can reach it.
   | `apps/frontend/components/worker-settings/AgentVersionSupportSection.tsx` | placeholder version rows → pi only |
   | `apps/frontend/components/UsageDashboard.tsx`, `apps/frontend/lib/providerUsage.ts` | usage engine list and "no usage limit" list → pi only |
   | `apps/frontend/components/settings/agents/AgentsSettings.tsx` | logo fallback engine `codex` → `pi` |
+  | `quota.rs` | the per-engine subscription-quota probes (codex/claude/grok/opencode/cursor, ~620 lines) deleted; `SUPPORTED` is empty, `probe()` answers `provider_not_supported`, and the Cursor settings/account routes went with X5. The cache, pooling and `legacy_entry` shapes stay — they are the usage API's contract, not an engine's |
+  | `runs/usage.rs` | the droid event drops, the `claude` reported-cost nulling, the per-engine `input_includes_cache` / `cost_kind` rules and `estimated`'s engine parameter collapsed to what `pi` reported |
+  | `runs/worker_cli_checkpoint.rs` | the argv-recovery and `--resume` tables (claude/codex/cursor/grok/kimi/omp/opencode/droid) deleted: pi reports its own session id, and its CLI has no checkpoint-resume flag, so `resume` is a typed refusal |
+  | `runs/pentest/worker.rs`, `runs/ctf/worker.rs` | the per-engine role-contract file (`CLAUDE.md`/`AGENTS.md`), the OMP `--system-prompt`, and the pi-vs-others `MUTEKI_PI_*` env `match` collapsed to the pi arm; pi receives the contract through `MUTEKI_PI_SYSTEM_PROMPT` / `instructions` only. `stage_workspace` no longer takes an engine |
+  | `runtime_api.rs` | adapter-option schemas and env/arg splicing (`codex.app_server`, `claude.sdk`, `grok.acp`, `omp.rpc*`, `kimi.local_server`, `opencode.server`) reduced to `pi.rpc`'s `session_dir`; `codex_plan_supported`, `transport_env` and the codex plan-mode probe deleted |
+  | `native_chat.rs` | the codex `serviceTier` command, the codex-only native fork capability row, the openai-bundled plugin disabling, the `droid`/`devin`/`claude`/`codex` background-stop arms, the grok model-verification filter and the codex quota-hold trigger deleted; `host_instructions` lost its claude variant and its engine parameter; `default_acp_effort` deleted |
+  | `operations_api/settings_dispatch.rs` | credential-file import accepts `api_key` only; the `codex_auth_json` branch is gone |
+  | `plugins/mod.rs` | the Cursor `cli-config.json` fingerprint (with `CURSOR_RUNTIME_FIELDS`) deleted; every config file is fingerprinted by size/mtime |
+  | `browser.rs`, `composer.rs` | the claude-only ToolSearch wording and the `codex.app_server` operation filter deleted |
+  | `docker/worker/capabilities.py`, `docker/worker-common/capabilities.py` | `version_key` lost its Cursor date-version branch and its engine parameter |
+  | `apps/frontend/components/usage/UsageLimitsView.tsx`, `components/conversation/ConversationModelPicker.tsx`, `components/conversation/ConversationShell.tsx`, `components/worker-roster/model.ts` | the cursor/opencode limit rows, the devin billing section, and the `codex`/`omp`/`claude` fallback engine labels removed or retargeted to `pi` |
+  | `crates/server/src/capability_catalog_source.json` | the `usage_settings` / `cursor` sections, `include_cursor`, `tz` and the `update_usage_settings` action removed from the two usage operations |
 
 - **why one choke point where possible** `host_import::import` is the single
   entry for all three host-login import callers (two routes and one settings
@@ -214,6 +226,25 @@ and why nothing in a pi-only build can reach it.
   that arrives from *stored data* — a run row, a credential row, a recorded
   catalog — stays, because the data outlives the engine that wrote it
   (see N2).
+
+### X5 — Cursor subscription-usage surfaces
+
+- **kind** delete · **replay** `replay-deletions.sh`
+- **paths** `crates/server/src/quota/cursor_account.rs`,
+  `apps/frontend/lib/cursorAccountUsage.ts`,
+  `apps/frontend/components/settings/UsageProviderSettings.tsx`
+- **why** The Cursor account-usage client read the host's Cursor login out of
+  the macOS Keychain and rendered its monthly windows; the settings endpoint and
+  the settings card existed only to gate that read. None of it can describe the
+  kernel engine, which publishes no subscription-quota endpoint. `/api/usage/limits`,
+  `/api/usage/quota` and the refresh command stay and answer a typed
+  `provider_not_supported` per account, so a caller still gets its account named
+  instead of a 404; Cost and Tokens keep coming from `usage_history`.
+- **replay** after the paths are re-removed, the module declaration, the two
+  routes, the `workbench.usage_quota.get` / `workbench.quota.refresh` sections
+  and the `update_usage_settings` control requirement have to come back out with
+  it — a restored file whose parent module and routes are gone fails to build,
+  which is the signal.
 
 ---
 
@@ -258,6 +289,16 @@ can still produce.
 - **Provisioning.** `cmd/runtime-agent/worker.go` pre-creates `~/.codex` and
   `~/.claude` alongside `~/.local` in the worker home. `mkdir -p` costs nothing
   and guards an engine that is no longer there.
+- **Stored thread and run state.** `quota_resume.rs` still schedules a resume for
+  a thread that carries a stored `quota_hold` (nothing creates a new hold now
+  that the limits-driven trigger is gone), and the native-fork plumbing
+  (`chat.rs`, `native_chat.rs`, `chat/run_side.rs`) still reads a stored
+  `native_fork` document field. Both are reads of state an older build wrote.
+  `agentVersionPolicy.ts`'s Cursor date comparison is the same shape: it compares
+  the version a stored worker/runtime row reports.
+- **Validation over a stored field.** `compat.rs` still validates
+  `codex_auth_json` when a credential row carries one; the field outlives the
+  engine, so the check stays even though no request can set it any more.
 
 `vendor/upstream-tcode` is the one large non-change (N1): a third upstream whose
 `ProviderKind` we do not own. `provider_history_import.rs` is the other (N3): it

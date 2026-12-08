@@ -1148,20 +1148,6 @@
       "storage": "service"
     },
     {
-      "page": "agents",
-      "anchor": "usage-cursor-account",
-      "section": [
-        "用量来源",
-        "Usage providers"
-      ],
-      "label": [
-        "Cursor 账号用量（macOS 钥匙串）",
-        "Cursor account usage (macOS Keychain)"
-      ],
-      "keywords": "用量 额度 费用 钥匙串 授权 cursor usage limits cost tokens keychain permission",
-      "storage": "service"
-    },
-    {
       "page": "desktop",
       "anchor": "desktop-connection",
       "section": [

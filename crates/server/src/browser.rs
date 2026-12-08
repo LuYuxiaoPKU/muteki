@@ -265,13 +265,9 @@ pub fn handles(tool_name: &str) -> bool {
     NAMES.contains(&tool_name)
 }
 
-/// Session instructions for engines that reach the browser tools.
-pub fn host_instructions(engine: &str, computer: bool) -> String {
-    let lookup = if engine == "claude" {
-        "这些是 MCP 工具（Claude Code 中名为 mcp__muteki-browser__chat_browser_open 等）。若未出现在已加载工具中，它们被延迟加载：用 ToolSearch 查询 `select:mcp__muteki-browser__chat_browser_status,mcp__muteki-browser__chat_browser_open`，不要据此声称浏览器不可用。"
-    } else {
-        "这些是 muteki-browser 网关的 MCP 工具，名字在部分引擎中带有 muteki-browser 前缀。若未出现在已加载工具中，可能被延迟加载：先用该引擎的工具搜索/发现功能查找 chat_browser_status，不要据此声称浏览器不可用。"
-    };
+/// Session instructions for the kernel engine's browser tools.
+pub fn host_instructions(computer: bool) -> String {
+    let lookup = "这些是 muteki-browser 网关的 MCP 工具，名字在部分引擎中带有 muteki-browser 前缀。若未出现在已加载工具中，可能被延迟加载：先用该引擎的工具搜索/发现功能查找 chat_browser_status，不要据此声称浏览器不可用。";
     let computer = if computer { "\n- 网页以外的原生 Mac 应用使用 chat_computer_*（见下文），不要用电脑操控去点网页。" } else { "" };
     format!("## Muteki 浏览器\n\n\
 - 打开、检查或测试网页时，用户明确指定的浏览器、会话或技能优先。在其可用且符合当前权限时按要求使用，包括用户后续要求切换工具的情况。用户没有指定时，优先用 chat_browser_* 在 Muteki 内预览和交互。指定工具不可用时，说明实际原因。以下用法仅适用于 Muteki 内置浏览器。\n\

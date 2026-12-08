@@ -2026,14 +2026,6 @@ export interface OpenApiOperations {
     body: never;
     response: unknown | OpenApiSchemas.HTTPValidationError;
   };
-  "cursor_account_usage_api_usage_cursor_account_get": {
-    method: "GET";
-    path: "/api/usage/cursor-account";
-    pathParams: {  };
-    query: { "days"?: number; "tz"?: string; "refresh"?: boolean };
-    body: never;
-    response: unknown | OpenApiSchemas.HTTPValidationError;
-  };
   "import_history_api_usage_import_history_post": {
     method: "POST";
     path: "/api/usage/import-history";
@@ -2113,22 +2105,6 @@ export interface OpenApiOperations {
     query: {  };
     body: never;
     response: unknown | OpenApiSchemas.HTTPValidationError;
-  };
-  "usage_settings_api_usage_settings_get": {
-    method: "GET";
-    path: "/api/usage/settings";
-    pathParams: {  };
-    query: {  };
-    body: never;
-    response: unknown;
-  };
-  "update_usage_settings_api_usage_settings_put": {
-    method: "PUT";
-    path: "/api/usage/settings";
-    pathParams: {  };
-    query: {  };
-    body: never;
-    response: unknown;
   };
   "usage_summary_api_usage_summary_get": {
     method: "GET";

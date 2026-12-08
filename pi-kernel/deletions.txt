@@ -29,3 +29,12 @@ docker/worker/offline_acp_bridge.py
 docker/worker/omp_offline_config.yml
 docker/worker/kimi_offline_agent.md
 docker/worker/grok_offline_agent.md
+
+# --- X5 · Cursor subscription-usage surfaces ------------------------------
+# The Cursor account-usage client (it read the host's Cursor login from the
+# macOS Keychain), its settings endpoint and the frontend card that toggled it.
+# pi publishes no subscription-quota endpoint, so the usage API answers a typed
+# `provider_not_supported` for every account instead.
+crates/server/src/quota/cursor_account.rs
+apps/frontend/lib/cursorAccountUsage.ts
+apps/frontend/components/settings/UsageProviderSettings.tsx

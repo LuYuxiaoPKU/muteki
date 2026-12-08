@@ -86,8 +86,6 @@ async fn native_turn(
     }
     env.extend(credentials::env_refs_with_platform(state, &instance["env_refs"])
         .map_err(|error| error.message)?);
-    env.extend(crate::runtime_api::transport_env(adapter,&instance["transport"],
-        instance["adapter_endpoint"].as_str().or_else(||instance["endpoint"].as_str()).unwrap_or("")));
     let mut extra_args: Vec<String> = instance["launch_args"].as_array().into_iter().flatten()
         .chain(instance["extra_args"].as_array().into_iter().flatten())
         .filter_map(Value::as_str).map(str::to_owned).collect();

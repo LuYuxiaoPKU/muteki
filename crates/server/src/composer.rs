@@ -1061,7 +1061,6 @@ fn runtime_rows(engine: &str, snapshot: &RuntimeSnapshot<'_>, local_skills: &Has
         }));
     }
     for name in crate::native_chat::operation_names(&snapshot.adapter_id){
-        if snapshot.adapter_id=="codex.app_server" && !snapshot.native_capabilities["operations"].as_array().into_iter().flatten().any(|v|v==name){continue;}
         if rows.iter().any(|row|row["name"]==*name){continue;}
         let mut row=compact_operation(engine,&snapshot.adapter_id);row["id"]=json!(format!("runtime:{}:operation:{name}",snapshot.adapter_id));row["name"]=json!(name);row["description"]=json!(format!("原生 /{name} 操作"));row["invocation"]=json!({"wire_text":format!("/{name}")});row["revision"]=json!(snapshot.revision);row["invocable"]=json!(!snapshot.stale);rows.push(row);
     }

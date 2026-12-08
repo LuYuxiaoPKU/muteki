@@ -8,7 +8,6 @@ import {
   Badge, Button, Callout, Dialog, EmptyState, IconButton, Menu, MenuItem, MenuSeparator, Select, Switch, type ListOption,
 } from "@muteki/ui";
 import { AgentVersionSupportSection } from "@/components/worker-settings/AgentVersionSupportSection";
-import { UsageProviderSettings } from "@/components/settings/UsageProviderSettings";
 import { settingsPageFromPath } from "../catalog";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -1113,7 +1112,6 @@ export function AgentsSettings({ taskSettings = false, navigation, onCredentials
       {!taskSettings ? (
         <PricingFooter catalog={pricing.catalog} error={pricing.error} onCatalog={pricing.setCatalog} knownModels={knownModels} engines={pricingEngines} defaultEngine={currentEngine?.engine} extra={extraPrice} />
       ) : null}
-      {!taskSettings ? <UsageProviderSettings /> : null}
     </div>
   );
 }

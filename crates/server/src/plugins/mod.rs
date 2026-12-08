@@ -986,11 +986,6 @@ const CONFIGURATION_NAMES: [&str; 12] = [
     "config.toml", "settings.json", "settings.yaml", "settings.yml", "models.json", "models.yml",
     "mcp.json", "cli-config.json", "agent-cli-state.json", "acp-config.json", "opencode.json", "opencode.jsonc",
 ];
-const CURSOR_RUNTIME_FIELDS: &[&str] = &[
-    "authInfo", "privacyCache", "autoReviewAvailabilityCache", "serverConfigCache",
-    "model", "selectedModel", "modelParameters", "modelSelectionHistory", "modelSlashCommands",
-    "hasChangedDefaultModel", "maxMode", "maxModeAutoEnabled", "exploreSubagentModel",
-];
 const ASSET_NAMES: [&str; 7] = ["skills", "skills-cursor", "commands", "agents", "prompts", "plugins", "extensions"];
 
 /// A revision of the engine's own configuration and capability assets.
@@ -1023,23 +1018,6 @@ pub fn native_revision(engine: &str) -> String {
             .filter_map(|e| e.ok())
         {
             let Ok(meta) = entry.metadata() else { continue };
-            if engine == "cursor" && name == "cli-config.json" && entry.depth() == 0 && entry.path().is_file() {
-                let fingerprint = match std::fs::read(entry.path()) {
-                    Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                        Ok(mut config) => {
-                            if let Some(object) = config.as_object_mut() {
-                                object.retain(|key, _| !CURSOR_RUNTIME_FIELDS.contains(&key.as_str()));
-                            }
-                            config.sort_all_objects();
-                            sha_hex(config.to_string().as_bytes())
-                        }
-                        Err(_) => sha_hex(&bytes),
-                    },
-                    Err(error) => format!("unreadable:{:?}", error.kind()),
-                };
-                observed.push(json!([name, fingerprint]));
-                continue;
-            }
             let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
             let relative = entry.path().strip_prefix(&path).unwrap_or(entry.path());
             observed.push(json!([name, relative.to_string_lossy(), meta.len(), mtime]));

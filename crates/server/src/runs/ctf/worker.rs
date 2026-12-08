@@ -91,7 +91,6 @@ fn blackboard_execution_mode(
 pub fn stage_workspace(
     session_dir: &Path,
     solver_id: &str,
-    norm_engine: &str,
     challenge: &Value,
 ) -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
     let uploads_dir = session_dir.join("uploads");
@@ -203,29 +202,6 @@ pub fn stage_workspace(
                 if src.canonicalize().ok() != dst_shared.canonicalize().ok() {
                     let _ = std::fs::copy(&src, &dst_shared);
                 }
-            }
-        }
-    }
-
-    let sys_prompt = { CTF_WORKER_SYSTEM_PROMPT };
-    let contract_body = format!("{ROLE_CONTRACT_MARKER}\n{sys_prompt}\n");
-    let contract_file = if norm_engine == "claude" {
-        "CLAUDE.md"
-    } else {
-        "AGENTS.md"
-    };
-    // Pi/OMP receive the role contract through their system-prompt channel.
-    if !matches!(norm_engine, "pi" | "omp") {
-        let primary_path = session_dir.join(contract_file);
-        if std::fs::read_to_string(&primary_path).ok().as_deref() != Some(contract_body.as_str()) {
-            std::fs::write(&primary_path, &contract_body)?;
-        }
-        if contract_file != "AGENTS.md" {
-            let agents_path = session_dir.join("AGENTS.md");
-            if std::fs::read_to_string(&agents_path).ok().as_deref()
-                != Some(contract_body.as_str())
-            {
-                std::fs::write(&agents_path, &contract_body)?;
             }
         }
     }
@@ -1173,7 +1149,7 @@ pub(super) async fn execute_worker_task(
         }
     };
     let Ok((workdir, blackboard_script, ingress_dir)) =
-        stage_workspace(&sdir, &solver_id, &spec.norm_engine, &challenge)
+        stage_workspace(&sdir, &solver_id, &challenge)
     else {
         *exit_reason_slot.lock().unwrap() = Some("failed".to_owned());
         if finalize_on_exit {
@@ -1574,14 +1550,6 @@ pub(super) async fn execute_worker_task(
         }
     }
 
-    env.extend(runtime_api::transport_env(
-        &spec.adapter_id,
-        &instance_row["transport"],
-        instance_row["adapter_endpoint"]
-            .as_str()
-            .or_else(|| instance_row["endpoint"].as_str())
-            .unwrap_or(""),
-    ));
     secret_values.extend(crate::network_proxy::active().secrets);
     let mode = "ctf";
     env.push((
@@ -1682,25 +1650,20 @@ pub(super) async fn execute_worker_task(
     let staged_plugins =
         super::stage_swarm_worker_plugins(&state, &workdir, &solver_id, &spec.norm_engine, mode)
             .unwrap_or_default();
-    if spec.norm_engine == "pi" {
-        extra_args.extend([
-            "--no-skills".to_owned(),
-            "--no-context-files".to_owned(),
-            "--system-prompt".to_owned(),
-            sys_instructions.to_owned(),
-        ]);
-        for skill in &staged_plugins.skills {
-            extra_args.extend(["--skill".to_owned(), skill.to_string_lossy().into_owned()]);
-        }
-        for extension in &staged_plugins.extensions {
-            extra_args.extend([
-                "--extension".to_owned(),
-                extension.to_string_lossy().into_owned(),
-            ]);
-        }
+    extra_args.extend([
+        "--no-skills".to_owned(),
+        "--no-context-files".to_owned(),
+        "--system-prompt".to_owned(),
+        sys_instructions.to_owned(),
+    ]);
+    for skill in &staged_plugins.skills {
+        extra_args.extend(["--skill".to_owned(), skill.to_string_lossy().into_owned()]);
     }
-    if spec.norm_engine == "omp" && worker_role != "review" {
-        extra_args.extend(["--system-prompt".to_owned(), sys_instructions.to_owned()]);
+    for extension in &staged_plugins.extensions {
+        extra_args.extend([
+            "--extension".to_owned(),
+            extension.to_string_lossy().into_owned(),
+        ]);
     }
     if run::launch_config::settings(&state, &run_id)
         .is_ok_and(|settings| settings["offline"] == true)
@@ -1763,7 +1726,7 @@ pub(super) async fn execute_worker_task(
         extra_args,
         resume: None,
         fork: false,
-        instructions: (spec.norm_engine != "omp").then(|| sys_instructions.to_owned()),
+        instructions: Some(sys_instructions.to_owned()),
         mcp_servers: Vec::new(),
         extra_roots: Vec::new(),
     };
@@ -2720,40 +2683,31 @@ async fn execute_container_worker_task(
     let staged_plugins =
         super::stage_swarm_worker_plugins(&state, &workdir, &solver_id, &spec.norm_engine, mode)
             .unwrap_or_default();
-    match spec.norm_engine.as_str() {
-        "pi" => {
-            extra_env.push((
-                "MUTEKI_PI_SYSTEM_PROMPT".to_owned(),
-                ctf_prompts::system(worker_role == "verifier"),
-            ));
-            let container_skills: Vec<String> = staged_plugins
-                .skills
-                .iter()
-                .filter_map(|p| handle.to_container_path(p).ok())
-                .collect();
-            if !container_skills.is_empty() {
-                extra_env.push((
-                    "MUTEKI_PI_EXTRA_SKILLS".to_owned(),
-                    json!(container_skills).to_string(),
-                ));
-            }
-            let container_extensions: Vec<String> = staged_plugins
-                .extensions
-                .iter()
-                .filter_map(|p| handle.to_container_path(p).ok())
-                .collect();
-            if !container_extensions.is_empty() {
-                extra_env.push((
-                    "MUTEKI_PI_EXTRA_EXTENSIONS".to_owned(),
-                    json!(container_extensions).to_string(),
-                ));
-            }
-        }
-        "omp" => extra_env.push((
-            "MUTEKI_OMP_SYSTEM_PROMPT".to_owned(),
-            ctf_prompts::system(worker_role == "verifier"),
-        )),
-        _ => {}
+    extra_env.push((
+        "MUTEKI_PI_SYSTEM_PROMPT".to_owned(),
+        ctf_prompts::system(worker_role == "verifier"),
+    ));
+    let container_skills: Vec<String> = staged_plugins
+        .skills
+        .iter()
+        .filter_map(|p| handle.to_container_path(p).ok())
+        .collect();
+    if !container_skills.is_empty() {
+        extra_env.push((
+            "MUTEKI_PI_EXTRA_SKILLS".to_owned(),
+            json!(container_skills).to_string(),
+        ));
+    }
+    let container_extensions: Vec<String> = staged_plugins
+        .extensions
+        .iter()
+        .filter_map(|p| handle.to_container_path(p).ok())
+        .collect();
+    if !container_extensions.is_empty() {
+        extra_env.push((
+            "MUTEKI_PI_EXTRA_EXTENSIONS".to_owned(),
+            json!(container_extensions).to_string(),
+        ));
     }
     let (env_map, _) = match run::container_exec::prepare_container_worker_env(
         &state,

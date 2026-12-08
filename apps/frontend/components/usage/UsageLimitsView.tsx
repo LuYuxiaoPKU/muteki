@@ -76,13 +76,13 @@ export function UsageLimitsView({ data }: { data: UsageLimits }) {
       <div>{accountStates.map(account => <article key={account.id}>
         <div className={styles.accountStateIdentity}><EngineLogo engine={account.engine} size={19} /><strong>{engineName(account.engine)}</strong><span>{account.label}</span><span className={styles.accountStatus} data-warning={account.status === "error"}>{accountStatus(account)}</span></div>
         <p>{account.error || "供应商暂未返回可用的订阅额度窗口。"}</p>
-        {account.engine === "cursor" ? <div className={styles.accountAction}>{account.error_code === "keychain_disabled" ? <span>在已有的用量来源设置中开启 Cursor 账号用量后，再刷新此页面。</span> : null}<Link href="/settings/agents#setting-usage-cursor-account">用量来源设置 →</Link></div> : account.status === "unauthenticated" ? <div className={styles.accountAction}><Link href="/settings/agents#setting-agents-credentials">查看凭据与登录设置 →</Link></div> : null}
+        {account.status === "unauthenticated" ? <div className={styles.accountAction}><Link href="/settings/agents#setting-agents-credentials">查看凭据与登录设置 →</Link></div> : null}
       </article>)}</div>
     </details> : null}
     {extraWindows.length ? <section className={styles.otherWindows}><h2>其他额度窗口</h2><div>{extraWindows.map(account => <article key={account.id}><h3>{engineName(account.engine)} · {account.label}</h3>{account.windows.filter(window => window.kind === "other").map(window => <LimitWindow key={window.id} window={window} now={now} />)}</article>)}</div></section> : null}
     <section className={styles.unsupportedLimits} aria-label="额度暂未支持的引擎"><div><h2>额度暂未支持</h2><p>这些引擎的 Token 和费用仍参与用量统计。</p></div><div className={styles.unsupportedList}>
       {UNSUPPORTED_LIMIT_ENGINES.map(engine => <div key={engine}><EngineLogo engine={engine} size={18} /><span>{engineName(engine)}</span><span>暂未支持</span></div>)}
     </div></section>
-    <p className={styles.footnote}>额度与 Token、费用独立统计。OpenCode 额度仅适用于 Go 订阅；供应商没有返回的窗口不会推算为零。刷新会重新读取供应商额度。</p>
+    <p className={styles.footnote}>额度与 Token、费用独立统计。供应商没有返回的窗口不会推算为零。刷新会重新读取供应商额度。</p>
   </div>;
 }

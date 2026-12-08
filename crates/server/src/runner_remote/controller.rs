@@ -1482,7 +1482,6 @@ mod integration {
             let (workdir, _, ingress) = crate::runs::worker::stage_workspace(
                 &workspace,
                 solver,
-                "claude",
                 &json!({"title":"Remote fixture"}),
             )
             .unwrap();
@@ -1490,7 +1489,6 @@ mod integration {
             let (workdir2, _, _) = crate::runs::worker::stage_workspace(
                 &workspace,
                 "remote-solver-2",
-                "claude",
                 &json!({"title":"Remote fixture"}),
             )
             .unwrap();

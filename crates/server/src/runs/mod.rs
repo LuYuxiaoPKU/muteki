@@ -8908,7 +8908,7 @@ mod tests {
         ensure_run_record(&state, run_id).unwrap();
         let sdir = session_dir(&state, run_id);
         let (_, _, ingress) =
-            worker::stage_workspace(&sdir, "cli-claude#1", "claude", &json!({"mode": "ctf"}))
+            worker::stage_workspace(&sdir, "cli-pi#1", &json!({"mode": "ctf"}))
                 .unwrap();
 
         let graph = graph::SharedGraph::open(&state, run_id).unwrap();
@@ -8980,7 +8980,7 @@ mod tests {
         state.store.put("runs", run_id, &run).unwrap();
         let sdir = session_dir(&state, run_id);
         let (_, _, ingress) =
-            worker::stage_workspace(&sdir, "cli-pi#1-g2", "pi", &json!({"mode":"ctf"})).unwrap();
+            worker::stage_workspace(&sdir, "cli-pi#1-g2", &json!({"mode":"ctf"})).unwrap();
         fs::write(
             ingress.join("request-submit_flag-old.json"),
             json!({"protocol":"muteki-blackboard-v2","request_id":"old",
@@ -9053,7 +9053,7 @@ mod tests {
         ensure_run_record(&state, run_id).unwrap();
         let sdir = session_dir(&state, run_id);
         let (_, _, ingress) =
-            worker::stage_workspace(&sdir, "cli-pi#1", "pi", &json!({"mode":"ctf"})).unwrap();
+            worker::stage_workspace(&sdir, "cli-pi#1", &json!({"mode":"ctf"})).unwrap();
         for (name, need) in [("i27a", "隔离决策甲"), ("i27b", "隔离决策乙")] {
             fs::write(
                 ingress.join(format!("request-need_input-{name}.json")),

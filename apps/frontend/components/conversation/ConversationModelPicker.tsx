@@ -752,7 +752,7 @@ function StandardModelPicker({
     : boundModel?.label)
     || (boundCredential && selectedModel)
     || (loading ? "加载中…" : error ? "加载失败" : "选择模型");
-  const triggerEngine = boundCredential?.engine || browseCredential?.engine || "omp";
+  const triggerEngine = boundCredential?.engine || browseCredential?.engine || "pi";
 
   const trigger = variant === "default-model" ? (
     <button
@@ -1157,15 +1157,6 @@ function StandardModelPicker({
     />
   ) : null;
 
-  const billingSection = catalogShown && boundCredential?.engine === "devin" ? (
-    <div className="shrink-0 border-t border-cx-border-subtle px-3.5 py-2.5">
-      <a href="https://app.devin.ai/settings/connections" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-cx-xs font-medium text-cx-accent hover:underline">
-        {en ? "Use your ChatGPT plan" : "使用 ChatGPT 套餐"}<Icon name="arrowUpRight" size={12} />
-      </a>
-      <p className="mt-1 text-cx-2xs leading-4 text-cx-fg-4">{en ? "Connect ChatGPT in Devin and enable it for this account’s GPT models. Devin manages this setting for the whole account." : "在 Devin 连接 ChatGPT 并开启后，对该账号的 GPT 模型生效；开关由 Devin 账号统一管理。"}</p>
-    </div>
-  ) : null;
-
   const effortSection = showEffort && catalogShown ? (
     <div ref={effortRef} className="shrink-0 border-t border-cx-border-subtle" data-testid="composer-effort-section">
       <ComposerEffortSlider
@@ -1325,7 +1316,6 @@ function StandardModelPicker({
       {body}
       {variantSection}
       {effortSection}
-      {billingSection}
       {projectDefaultRow}
       {runtimeRow}
     </Popover>

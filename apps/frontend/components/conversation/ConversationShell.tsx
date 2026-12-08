@@ -3287,7 +3287,7 @@ export function ConversationShell({ threadId = "", navigation, experience, mainC
       return;
     }
     if (["skills", "plugins", "mcp"].includes(name)) {
-      const engine = selectedCredential?.engine || "codex";
+      const engine = selectedCredential?.engine || "pi";
       const params = new URLSearchParams({ engine, source: name === "plugins" ? "managed" : "native", type: name === "skills" ? "skill" : name === "mcp" ? "mcp" : "all" });
       router.push(`/settings/agent-extensions?${params}`); return;
     }

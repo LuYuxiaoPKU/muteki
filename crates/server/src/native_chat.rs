@@ -209,37 +209,8 @@ pub(crate) fn confirmed_plan_adapter(adapter_id: &str) -> bool {
         .is_some_and(|(_, adapter)| adapter.capabilities.plan_mode)
 }
 
-fn default_acp_effort(s: &AppState, plan: &TurnPlan) -> Option<String> {
-    if !matches!(plan.adapter_id.as_str(), "agy.acp" | "droid.acp" | "omp.acp") {
-        return None;
-    }
-    let runtime_key = format!("{}:{}", plan.adapter_id, plan.instance_id);
-    if let Some(catalog) = crate::runtime_api::native_catalogs(&s.store, &plan.credential_id).get(&runtime_key) {
-        let model_id = plan
-            .model
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .or_else(|| catalog["default_model"].as_str());
-        if let Some(model_id) = model_id
-            && let Some(model) = catalog["discovered_models"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["id"].as_str() == Some(model_id))
-        {
-            if model["reasoning"]["supported"] == false {
-                return Some("default".to_owned());
-            }
-            if let Some(default) = model["reasoning"]["default"].as_str().filter(|v| !v.is_empty()) {
-                return Some(default.to_owned());
-            }
-        }
-    }
-    Some("default".to_owned())
-}
-
-fn turn_options(s: &AppState, plan: &TurnPlan) -> Option<TurnOptions> {
-    let effort = plan.effort.clone().or_else(|| default_acp_effort(s, plan));
+fn turn_options(plan: &TurnPlan) -> Option<TurnOptions> {
+    let effort = plan.effort.clone();
     if confirmed_plan_adapter(&plan.adapter_id) {
         Some(TurnOptions {
             effort,
@@ -256,12 +227,6 @@ fn turn_options(s: &AppState, plan: &TurnPlan) -> Option<TurnOptions> {
 async fn set_turn_speed(session: &Session, plan: &TurnPlan) -> Result<(), RuntimeError> {
     for option in &plan.options {
         session.send(SessionCommand::SetOption { id: option.id.clone(), value: option.value.clone() }).await?;
-    }
-    if plan.adapter_id == "codex.app_server" && !plan.options.iter().any(|option| option.id == "serviceTier") {
-        session.send(SessionCommand::SetOption {
-            id: "serviceTier".into(),
-            value: json!(plan.service_tier),
-        }).await?;
     }
     Ok(())
 }
@@ -428,7 +393,7 @@ pub fn connection(epoch: &str, v: &Value) -> Option<(Value, Value)> {
         } else {
             row("rewind", "limited", "该 Runtime 没有原生回退；将以新会话交接当前分支历史", "Fork（保留源历史）", true)
         },
-        if session["capabilities"]["fork"]==true && adapter.adapter_id=="codex.app_server" {row("fork","supported","按指定原生轮次分叉","",true)}else{row("fork", "limited", "Fork 复制本地对话记录；新对话以历史交接启动新的 Runtime 会话", "", true)},
+        if false {row("fork","supported","按指定原生轮次分叉","",true)}else{row("fork", "limited", "Fork 复制本地对话记录；新对话以历史交接启动新的 Runtime 会话", "", true)},
         if commands {
             row("command_catalog", "supported", "", "", true)
         } else {
@@ -614,8 +579,7 @@ async fn instance_config(s: &AppState, plan: &TurnPlan) -> Result<InstanceConfig
         .flatten()
         .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
         .collect();
-    let mut resolved_refs = crate::agent_runtime::credentials::env_refs_with_platform(s, &row["env_refs"])?;
-    resolved_refs.extend(crate::runtime_api::transport_env(&plan.adapter_id, &row["transport"], field(&row, "adapter_endpoint").or_else(|| field(&row, "endpoint")).unwrap_or("")));
+    let resolved_refs = crate::agent_runtime::credentials::env_refs_with_platform(s, &row["env_refs"])?;
     let is_account = plan.credential_id.starts_with("account:");
     let env = merge_credential_env(credential.env, instance_env, resolved_refs, is_account);
     let mut extra_args = strings(&row["launch_args"]);
@@ -729,7 +693,7 @@ pub(crate) async fn prompt_model(s: &Arc<AppState>, runtime: &Value,prompt: &str
             .send(SessionCommand::SendTurn {
                 delivery_id: 1,
                 text: prompt.into(),
-                options: turn_options(s, &plan),
+                options: turn_options(&plan),
                 attachments: Vec::new(),
             })
             .await?;
@@ -1202,7 +1166,7 @@ async fn session_extras(
         .unwrap_or_default();
     let servers: Vec<agent::McpRegistration> =
         crate::capability_gateway::registrations(s, owner, &engine, &plan.adapter_id).await;
-    let (env, mut extra_args) = pi_control_extension(s, owner, plan)?;
+    let (env, extra_args) = pi_control_extension(s, owner, plan)?;
     let has_gateway = !servers.is_empty() || !extra_args.is_empty();
     let adapter_gateway = crate::agent_runtime::descriptors::for_adapter(&plan.adapter_id)
         .is_some_and(|(_, adapter)| adapter.capability_gateway)
@@ -1221,24 +1185,12 @@ async fn session_extras(
         && (crate::capabilities::thread_mode(&s.store, owner) != "conversation"
             || crate::capabilities::platform_enabled_for_thread(s, owner))
         && bound_tools.iter().any(|bound| crate::capabilities::is_platform_tool(bound));
-    if plan.adapter_id == "codex.app_server" {
-        if computer_enabled {
-            for plugin in ["unified-computer-use", "computer-use"] {
-                extra_args.extend(["-c".to_owned(), format!("plugins.\"{plugin}@openai-bundled\".enabled=false")]);
-            }
-        }
-        if browser_enabled {
-            for plugin in ["browser", "chrome"] {
-                extra_args.extend(["-c".to_owned(), format!("plugins.\"{plugin}@openai-bundled\".enabled=false")]);
-            }
-        }
-    }
     let scope = cwd.to_string_lossy().into_owned();
     let state = s.clone();
     let instructions = tokio::task::spawn_blocking(move || {
         let mut parts: Vec<String> = Vec::new();
         if browser_enabled {
-            parts.push(crate::browser::host_instructions(&engine, computer_enabled));
+            parts.push(crate::browser::host_instructions(computer_enabled));
         }
         if computer_enabled {
             parts.push(crate::chat_computer::host_instructions());
@@ -1775,7 +1727,7 @@ async fn deliver(s: &Arc<AppState>, tid: &str, turn: &str, plan: &TurnPlan) -> R
         .send(SessionCommand::SendTurn {
             delivery_id,
             text,
-            options: turn_options(s, plan),
+            options: turn_options(plan),
             attachments,
         })
         .await
@@ -2043,9 +1995,7 @@ fn finish_turn(
             if has_reply {
                 let runtime=json!({"adapter_id":session.adapter_id,"instance_id":session.instance_id,"credential_id":session.credential_id});
                 let served = session.served_model().or_else(||session.model.clone()).unwrap_or_default();
-                let verified = session.model.as_deref().filter(|expected| session.engine == "grok"
-                    && crate::agent_runtime::catalog::configured_model_selection(expected).is_ok_and(|(base, _)| base == served))
-                    .unwrap_or(&served);
+                let verified = served.as_str();
                 if let Err(error)=crate::model_evidence::success(s,&runtime,session.credential_revision.as_deref(),&row,tid,
                     verified) {
                     v["thread"]["state"]["model_verification_error"]=json!(error);
@@ -2078,7 +2028,6 @@ struct CommittedNativeBatch {
     next: Option<(String, Dispatch)>,
     rewinds: Vec<(String, RewindResult)>,
     completed: bool,
-    quota_check: Option<String>,
     computer_ended: Vec<String>,
     ended_turns: Vec<String>,
     ctf_binding: Option<Value>,
@@ -2509,7 +2458,6 @@ fn commit_native_batch(
         let mut next = None;
         let mut settled = Vec::new();
         let mut completed = false;
-        let mut quota_check = None;
         let mut computer_ended = Vec::new();
         let mut ended_turns = Vec::new();
             for mut event in coalesce_commit_batch(batch) {
@@ -2604,9 +2552,6 @@ fn commit_native_batch(
                             ended_turns.push(turn.to_owned());
                         }
                         completed = status == "completed";
-                        if status == "failed" && session.engine == "codex" {
-                            quota_check = v["thread"]["state"]["running_turn_id"].as_str().map(str::to_owned);
-                        }
                         next = finish_turn(&s, &tid, &mut v, &session, status, usage, error);
                     }
                     Outcome::SteerRejected { request_id, steer } => {
@@ -2644,7 +2589,7 @@ fn commit_native_batch(
         let visuals = completed.then(|| (chat::current_messages(&v), crate::plugins::visual_context(s, tid, &v)));
         Ok(Some(CommittedNativeBatch { translator, controls,
             commands: effects.commands, next, rewinds: settled, completed,
-            quota_check, computer_ended, ended_turns, ctf_binding, visuals }))
+            computer_ended, ended_turns, ctf_binding, visuals }))
     }).map_err(|error| code(StatusCode::INTERNAL_SERVER_ERROR, "runtime.event_commit_failed", &error.to_string()))?
 }
 
@@ -2722,9 +2667,6 @@ async fn pump(
         {
             crate::runs::src_api::sync_src_session_files_after_turn(&s, &tid, &session.cwd);
             publish_visuals(&s, &tid, messages, visual_ctx).await;
-        }
-        if let Some(turn) = committed.quota_check {
-            tokio::spawn(crate::quota_resume::hold_from_limits(s.clone(), tid.clone(), turn, session.credential_id.clone()));
         }
         if !committed.commands.is_empty() {
             let prev = cmd_delivery.take();
@@ -3211,22 +3153,13 @@ pub async fn stop_background_task(s: &Arc<AppState>, tid: &str, body: &Value, ke
         if agent["cancel_supported"] != true {
             return Err(code(StatusCode::CONFLICT, "runtime.native_cancel_unsupported", "The provider has not exposed cancellation for this native agent"));
         }
-    } else if !matches!(session.adapter_id.as_str(), "droid.rpc" | "devin.acp") && !matches!(session.engine.as_str(), "claude" | "codex")
-        && !(task_id.is_none() && v["thread"]["state"]["agents"]["agents"].as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["cancel_supported"] == true)))
+    } else if !(task_id.is_none() && v["thread"]["state"]["agents"]["agents"].as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["cancel_supported"] == true)))
     {
         return Err(code(StatusCode::CONFLICT, "runtime.background_stop_unsupported", "The provider has not exposed cancellation for this background work"));
     }
-    if matches!(session.adapter_id.as_str(), "droid.rpc" | "devin.acp") && task_id.is_none() {
-        let tasks = v["native_session"]["background_task_list"].as_array().into_iter().flatten();
-        for id in tasks.filter_map(|task| task["id"].as_str()) {
-            session.send(SessionCommand::StopBackgroundTask { task_id: Some(id.to_owned()) })
-                .await.map_err(|error| failure(&error))?;
-        }
-    } else {
-        session.send(SessionCommand::StopBackgroundTask { task_id: task_id.clone() })
-            .await.map_err(|error| failure(&error))?;
-    }
+    session.send(SessionCommand::StopBackgroundTask { task_id: task_id.clone() })
+        .await.map_err(|error| failure(&error))?;
     if let Some(id) = task_id.as_deref()
         && let Some(agent) = v["thread"]["state"]["agents"]["agents"].as_array_mut()
             .and_then(|rows| rows.iter_mut().find(|row| row["agent_id"] == id))

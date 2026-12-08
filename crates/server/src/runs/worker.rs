@@ -36,7 +36,6 @@ use clock::WorkerClock;
 pub const SKILL_MD: &str = include_str!("SKILL.md");
 pub const BLACKBOARD_PY: &str = include_str!("blackboard.py");
 
-const ROLE_CONTRACT_MARKER: &str = "<!-- muteki-role-contract -->";
 
 const RESTART_TARGET_SECTION: &str = "If tool evidence confirms the remote target container has crashed or become\ncompletely unreachable after previously responding (never for HTTP 4xx/5xx\nresponses, which mean the service is alive), request a platform rebuild:\n\n```bash\npython3 \"$MUTEKI_BLACKBOARD_SCRIPT\" restart-target --confirmed-fault \\\n  --evidence '<observed fault and checks>'\n```";
 
@@ -1373,13 +1372,12 @@ pub async fn resolve_worker_specs(
 pub fn stage_workspace(
     session_dir: &Path,
     solver_id: &str,
-    norm_engine: &str,
     challenge: &Value,
 ) -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
     match challenge["mode"].as_str() {
-        None | Some("ctf") => ctf::stage_workspace(session_dir, solver_id, norm_engine, challenge),
+        None | Some("ctf") => ctf::stage_workspace(session_dir, solver_id, challenge),
         Some("pentest") => {
-            pentest_mode::stage_workspace(session_dir, solver_id, norm_engine, challenge)
+            pentest_mode::stage_workspace(session_dir, solver_id, challenge)
         }
         _ => Err(std::io::Error::new(
             ErrorKind::InvalidInput,

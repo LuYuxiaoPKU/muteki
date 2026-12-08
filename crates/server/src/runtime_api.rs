@@ -146,17 +146,11 @@ fn config_schema(engine: &EngineDescriptor, adapter: &AdapterDescriptor) -> Valu
         properties["launch_args"] = json!({"type":"array","title":"启动参数","items":{"type":"string"},"maxItems":MAX_LAUNCH_ARGS});
     }
     let transport = match adapter.adapter_id.as_str() {
-        "pi.rpc" | "omp.rpc_v2" | "omp.rpc" => json!({"session_dir":{"type":"string","title":"会话目录"}}),
-        "codex.app_server" => json!({"experimental_api":{"type":"boolean","default":false},"thread_section_name":{"type":"string","title":"Codex 自动归集分组","default":""}}),
-        "claude.sdk" => json!({"permission_mode":{"type":"string","enum":["default","acceptEdits","plan","bypassPermissions","dontAsk","auto"]}}),
-        "grok.acp" => json!({"mcp_ready_wait_seconds":{"type":"number","minimum":0,"maximum":30,"default":8}}),
+        "pi.rpc" => json!({"session_dir":{"type":"string","title":"会话目录"}}),
         _ => json!({}),
     };
     if transport.as_object().is_some_and(|values|!values.is_empty()) {
         properties["transport"] = json!({"type":"object","title":"传输设置","properties":transport,"additionalProperties":false});
-    }
-    if matches!(adapter.adapter_id.as_str(),"kimi.local_server" | "opencode.server") {
-        properties["adapter_endpoint"] = json!({"type":"string","title":"已有服务地址"});
     }
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
@@ -569,30 +563,6 @@ pub(crate) async fn run_version(binary: &std::path::Path) -> Result<String, Stri
     Ok(text.lines().next().unwrap_or("").trim().to_owned())
 }
 
-async fn codex_plan_supported(binary: &std::path::Path) -> bool {
-    let Ok(directory) = tempfile::tempdir() else { return false };
-    let Ok(mut command) = crate::host_process::binary_command(binary) else { return false };
-    command.args(["app-server", "generate-json-schema", "--out"])
-        .arg(directory.path())
-        .arg("--experimental")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(30), command.output()).await else {
-        return false;
-    };
-    if !output.status.success() { return false; }
-    let path = [directory.path().join("TurnStartParams.json"), directory.path().join("v2/TurnStartParams.json")]
-        .into_iter().find(|path| path.is_file());
-    let Some(path) = path else { return false };
-    let Ok(bytes) = std::fs::read(path) else { return false };
-    let Ok(schema) = serde_json::from_slice::<Value>(&bytes) else { return false };
-    schema["properties"].get("collaborationMode").is_some()
-        || schema["definitions"].get("CollaborationMode").is_some()
-        || schema["$defs"].get("CollaborationMode").is_some()
-}
-
 fn failure_health(previous: Option<&Value>, detail: &str, code: &str, source: &str, auth: Value) -> Value {
     json!({
         "healthy":false,"detail":detail,"error_code":code,"binary_path":"","binary_source":"","binary_env":"",
@@ -686,12 +656,7 @@ async fn probe_health(
     }
     let mut capabilities = declared_capabilities(engine, adapter);
     capabilities["runtime_version"] = json!(version);
-    let mut field_sources = json!({"runtime_version":"probe"});
-    if adapter.adapter_id == "codex.app_server" {
-        capabilities["plan_mode"] = json!(cfg["transport"]["experimental_api"] == true
-            && codex_plan_supported(&binary.path).await);
-        field_sources["plan_mode"] = json!("probe");
-    }
+    let field_sources = json!({"runtime_version":"probe"});
     let mut degradations = Vec::new();
     if engine.login.system_login_only && auth["status"] == "missing" {
         degradations.push(json!(format!("未检测到宿主登录态；请先执行 {}", engine.login.guidance_command)));
@@ -1024,21 +989,13 @@ fn launch_args(value: &Value, adapter: &AdapterDescriptor) -> Result<Value, Stri
 
 fn validate_transport(_engine: &EngineDescriptor, adapter: &AdapterDescriptor, transport: &Value, endpoint: &str) -> Result<(),String> {
     if !endpoint.is_empty() {
-        if !matches!(adapter.adapter_id.as_str(),"kimi.local_server" | "opencode.server") { return Err(format!("{} 不支持已有服务地址",adapter.adapter_id)); }
-        let url = url::Url::parse(endpoint).map_err(|_|"服务地址必须是 HTTP URL")?;
-        if !matches!(url.scheme(),"http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-            return Err("服务地址必须是没有内嵌凭据、查询或 fragment 的 HTTP URL".into());
-        }
+        return Err(format!("{} 不支持已有服务地址",adapter.adapter_id));
     }
     if transport.is_null() { return Ok(()); }
     let values = transport.as_object().ok_or("transport 必须是对象")?;
     for (key,value) in values {
         let valid = match (adapter.adapter_id.as_str(),key.as_str()) {
-            ("pi.rpc" | "omp.rpc_v2" | "omp.rpc","session_dir") => value.is_string(),
-            ("codex.app_server","experimental_api") => value.is_boolean(),
-            ("codex.app_server","thread_section_name") => value.is_string(),
-            ("claude.sdk","permission_mode") => value.as_str().is_some_and(|mode|["default","acceptEdits","plan","bypassPermissions","dontAsk","auto"].contains(&mode)),
-            ("grok.acp","mcp_ready_wait_seconds") => value.as_f64().is_some_and(|seconds|seconds.is_finite() && (0.0..=30.0).contains(&seconds)),
+            ("pi.rpc","session_dir") => value.is_string(),
             _ => value.is_null() || value == "",
         };
         if !valid { return Err(format!("{} 的 transport.{key} 无效",adapter.adapter_id)); }
@@ -1047,34 +1004,12 @@ fn validate_transport(_engine: &EngineDescriptor, adapter: &AdapterDescriptor, t
 }
 
 pub(crate) fn transport_args(adapter_id: &str, transport: &Value) -> Vec<String> {
-    if matches!(adapter_id,"pi.rpc" | "omp.rpc_v2" | "omp.rpc") {
-        if let Some(directory) = transport["session_dir"].as_str().map(str::trim).filter(|value|!value.is_empty()) {
-            return vec!["--session-dir".into(),directory.into()];
-        }
+    if adapter_id == "pi.rpc"
+        && let Some(directory) = transport["session_dir"].as_str().map(str::trim).filter(|value|!value.is_empty())
+    {
+        return vec!["--session-dir".into(),directory.into()];
     }
     Vec::new()
-}
-
-pub(crate) fn transport_env(adapter_id: &str, transport: &Value, endpoint: &str) -> Vec<(String,String)> {
-    let mut env = Vec::new();
-    if matches!(adapter_id,"kimi.local_server" | "opencode.server") && !endpoint.is_empty() {
-        env.push(("MUTEKI_ADAPTER_ENDPOINT".into(),endpoint.into()));
-    }
-    if adapter_id == "codex.app_server" {
-        env.push(("MUTEKI_CODEX_THREAD_SECTION".into(), transport["thread_section_name"].as_str().unwrap_or("").trim().into()));
-    }
-    let field = match adapter_id {
-        "codex.app_server" => Some(("experimental_api","MUTEKI_CODEX_EXPERIMENTAL_API")),
-        "claude.sdk" => Some(("permission_mode","MUTEKI_CLAUDE_PERMISSION_MODE")),
-        "grok.acp" => Some(("mcp_ready_wait_seconds","MUTEKI_GROK_MCP_READY_WAIT_SECONDS")),
-        _ => None,
-    };
-    if let Some((field,key)) = field {
-        if let Some(value) = transport.get(field).filter(|value|!value.is_null()) {
-            env.push((key.into(),value.as_str().map(str::to_owned).unwrap_or_else(||value.to_string())));
-        }
-    }
-    env
 }
 
 fn normalized(body: &Value, existing: Option<&Value>, engine: &EngineDescriptor, adapter: &AdapterDescriptor, instance_id: &str) -> Result<Value, String> {
@@ -1155,9 +1090,7 @@ fn capability_row(view: &Value, engine: &EngineDescriptor, adapter: &AdapterDesc
     let probed = view["health"]["capabilities"].as_object().filter(|c| !c.is_empty()).map(|c| json!(c));
     let mut capabilities = probed.clone().unwrap_or_else(|| declared_capabilities(engine, adapter));
     capabilities["plan_mode"] = json!(capabilities["plan_mode"] == true
-        && crate::native_chat::confirmed_plan_adapter(&adapter.adapter_id)
-        && (adapter.adapter_id != "codex.app_server" || (view["transport"]["experimental_api"] == true
-            && view["updated_at"] == view["health"]["configuration_updated_at"])));
+        && crate::native_chat::confirmed_plan_adapter(&adapter.adapter_id));
     let sources: serde_json::Map<String, Value> = capabilities
         .as_object()
         .into_iter()
