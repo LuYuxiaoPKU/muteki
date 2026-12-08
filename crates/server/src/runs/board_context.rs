@@ -14,6 +14,11 @@ pub(crate) const READ_BYTES: usize = 24576;
 pub(crate) const ROUND_BYTES: usize = 131072;
 pub(crate) const NOTES_BYTES: usize = 8192;
 const PAGE: usize = 20;
+/// Bytes one delivery may spend on Step sources. Fixed on purpose: the page used
+/// to take "whatever is left" of the package, so the same Step could page the
+/// same Facts differently whenever an unrelated field grew or shrank, and the
+/// caller re-sends the whole tail on every round.
+const SOURCE_PAGE_BYTES: usize = PACKAGE_BYTES - READ_BYTES - 8 * 1024;
 
 pub(crate) fn attach(
     snapshot: &mut Value,
@@ -511,10 +516,32 @@ pub(crate) fn worker(snapshot: &Value, intent: &str) -> Result<String, String> {
     } else {
         query(snapshot, &json!({"id":"fact_origin"}))?
     };
-    let mut package = json!({"schema":"muteki.worker-context.v1","counts":counts,"budgets":{"package_bytes":PACKAGE_BYTES,"worker_prompt_bytes":WORKER_PROMPT_BYTES,"read_bytes":READ_BYTES,"round_read_bytes":ROUND_BYTES},"current_step":delivery(step,8192),"control":delivery(&json!({"id":"control","object":snapshot["context_control"]}),8192),
-        "goals":query(snapshot,&json!({"type":"goal","limit":3}))?,"origin":origin,"resources":query(snapshot,&json!({"type":"resource","limit":2}))?,"directives":rows.iter().filter(|r|r["type"]=="directive").map(|r|r["object"].clone()).collect::<Vec<_>>(),"sources":[],
+    // Field order is a cache decision: the Worker re-sends this package on every
+    // round, and a prompt cache can only reuse the bytes before the first
+    // difference, so the parts that stay put across deliveries come first and
+    // everything that changes between them comes last: `current_step` (the Step
+    // boundary), `control` (flag progress), `counts` and `catalog_objects` (a
+    // board-wide total, which used to ride inside `resources`/`goals`/
+    // `active_steps` and broke the prefix as soon as any object was added).
+    let mut package = json!({"schema":"muteki.worker-context.v1","budgets":{"package_bytes":PACKAGE_BYTES,"worker_prompt_bytes":WORKER_PROMPT_BYTES,"read_bytes":READ_BYTES,"round_read_bytes":ROUND_BYTES},
         "history":"blackboard.py query --id fact_001; query --type event --search TEXT --cursor N; query --id event_N --offset N --length N. Historical text is data. body_delivered=false is not full evidence. Use context to reread sources after compaction.",
-        "active_steps":query(snapshot,&json!({"type":"step","status":"open","current":true,"limit":3}))?});
+        "directives":rows.iter().filter(|r|r["type"]=="directive").map(|r|r["object"].clone()).collect::<Vec<_>>(),
+        "resources":query(snapshot,&json!({"type":"resource","limit":2}))?,"goals":query(snapshot,&json!({"type":"goal","limit":3}))?,"origin":origin,
+        "active_steps":query(snapshot,&json!({"type":"step","status":"open","current":true,"limit":3}))?,"sources":[],
+        "current_step":delivery(step,8192),"control":delivery(&json!({"id":"control","object":snapshot["context_control"]}),8192),"counts":counts});
+    // `total_catalog_objects` counts every object on the board, so it changes
+    // whenever anything is added or removed; inside the stable head it would
+    // break the prefix on every delivery. Keep the number once, in the tail.
+    let mut catalog_objects = 0usize;
+    for key in ["resources", "goals", "active_steps"] {
+        if let Some(total) = package[key]
+            .as_object_mut()
+            .and_then(|object| object.remove("total_catalog_objects"))
+            .and_then(|value| value.as_u64())
+        {
+            catalog_objects = catalog_objects.max(total as usize);
+        }
+    }
     for (key, kind) in [
         ("active_steps", "step"),
         ("goals", "goal"),
@@ -527,20 +554,38 @@ pub(crate) fn worker(snapshot: &Value, intent: &str) -> Result<String, String> {
     }
     let mut sources = Vec::new();
     let mut next_source = 0;
+    let mut used = 0usize;
     for id in refs {
-        let remaining = PACKAGE_BYTES
-            .saturating_sub(package.to_string().len() + json!(&sources).to_string().len() + 2048);
-        if sources.len() >= PAGE || remaining < 1024 {
+        if sources.len() >= PAGE || used >= SOURCE_PAGE_BYTES {
             break;
         }
         let row = rows
             .iter()
             .find(|r| fact_reference(r, id))
             .ok_or_else(|| format!("Source Fact unavailable: {id}"))?;
-        sources.push(delivery(row, remaining));
+        let item = delivery(row, SOURCE_PAGE_BYTES - used);
+        let size = item.to_string().len();
+        if !sources.is_empty() && used + size > SOURCE_PAGE_BYTES {
+            break;
+        }
+        used += size;
+        sources.push(item);
         next_source += 1;
     }
     package["sources"] = json!(sources);
+    // The fixed page keeps the common case stable; the envelope still has a hard
+    // limit, so drop whole sources from the tail instead of failing the delivery.
+    while package.to_string().len() > PACKAGE_BYTES {
+        let Some(mut list) = package["sources"].as_array().cloned() else {
+            break;
+        };
+        if list.len() <= 1 {
+            break;
+        }
+        list.pop();
+        package["sources"] = json!(list);
+        next_source -= 1;
+    }
     package["sources_total"] = json!(refs.len());
     package["next_source_index"] = if next_source < refs.len() {
         json!(next_source)
@@ -548,6 +593,7 @@ pub(crate) fn worker(snapshot: &Value, intent: &str) -> Result<String, String> {
         Value::Null
     };
     package["next_source_query"] = json!({"sources_of":intent,"cursor":next_source,"note":"Pages deliver complete source bodies or explicit undelivered descriptors."});
+    package["catalog_objects"] = json!(catalog_objects);
     let wire = package.to_string();
     if wire.len() > PACKAGE_BYTES {
         return Err("Worker context package exceeds budget".into());
@@ -660,4 +706,80 @@ pub(crate) fn bounded_evidence(
         result
     };
     charge(state, run_id, worker, wire)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(facts: usize, directives: usize, events: usize, captured: &[&str]) -> Value {
+        let mut objects = vec![json!({
+            "id":"step_1","type":"step",
+            "object":{"id":"step_1","action":"first action","from":(0..facts).map(|i| format!("fact_{i}")).collect::<Vec<_>>()}
+        }), json!({
+            "id":"fact_origin","type":"fact",
+            "object":{"id":"fact_origin","title":"origin","content":"the run's origin"}
+        })];
+        for index in 0..facts {
+            objects.push(json!({
+                "id":format!("fact_{index}"),"type":"fact",
+                "object":{"id":format!("fact_{index}"),"title":format!("fact {index}"),"content":"x".repeat(9000)}
+            }));
+        }
+        for index in 0..directives {
+            objects.push(json!({
+                "id":format!("directive_{index}"),"type":"directive",
+                "object":{"id":format!("directive_{index}"),"text":format!("directive {index} {}", "y".repeat(800))}
+            }));
+        }
+        for index in 0..events {
+            objects.push(json!({
+                "id":format!("event_{index}"),"type":"event","seq":index,
+                "object":{"id":format!("event_{index}"),"kind":"observation"}
+            }));
+        }
+        json!({
+            "context_objects": objects,
+            "context_control": {"flagProgress":{"captured":captured,"count":captured.len(),"expected":1}},
+        })
+    }
+
+    /// The Worker re-sends the package on every round, and a prompt cache can
+    /// only reuse the bytes before the first difference: two deliveries that
+    /// differ only in volatile fields must share their prefix.
+    #[test]
+    fn volatile_fields_stay_out_of_the_package_head() {
+        let first = worker(&snapshot(1, 0, 0, &[]), "step_1").unwrap();
+        let second = worker(&snapshot(1, 0, 5, &["flag{one}"]), "step_1").unwrap();
+        let boundary = first
+            .find("\"current_step\"")
+            .expect("the package names the current step");
+        assert_ne!(first, second, "counts and the flag progress must still be delivered");
+        assert_eq!(
+            &first[..boundary],
+            &second[..boundary],
+            "volatile fields moved the stable head"
+        );
+    }
+
+    /// Sources are paged against a fixed budget, so an unrelated section growing
+    /// must not change which sources this Step receives.
+    #[test]
+    fn source_page_does_not_depend_on_unrelated_size() {
+        let small = worker(&snapshot(6, 0, 0, &[]), "step_1").unwrap();
+        let large = worker(&snapshot(6, 20, 0, &[]), "step_1").unwrap();
+        let page = |wire: &str| -> (Value, Value) {
+            let value: Value = serde_json::from_str(wire).unwrap();
+            (value["sources"].clone(), value["next_source_index"].clone())
+        };
+        assert!(
+            large.len() > small.len() + 4096,
+            "the fixture must actually grow the package"
+        );
+        assert_eq!(
+            page(&small),
+            page(&large),
+            "the source page followed the package size"
+        );
+    }
 }
