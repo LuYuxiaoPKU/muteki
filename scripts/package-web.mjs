@@ -4,6 +4,7 @@ import { access, chmod, copyFile, cp, mkdtemp, mkdir, readFile, rm, stat, writeF
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
+import { copyKernelPi } from './kernel-pi.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = new Set();
@@ -84,8 +85,13 @@ try {
     }
   }
   await copyFile(path.join(root,'docker-compose.release.yml'),path.join(bundle,'docker-compose.release.yml'));
+  // The kernel Pi runtime travels with the bundle: `binaries.rs` finds it by
+  // walking the server binary's ancestors, and the launcher carries its own node
+  // when `pi-home/node` exists.
+  const kernel = await copyKernelPi(root, bundle);
   await writeFile(path.join(bundle, 'release.json'), JSON.stringify({
     schema_version: 1, version, platform, arch, git_ref: gitRef(), built_at: new Date().toISOString(),
+    kernel_pi: kernel ? { version: kernel.version, bytes: kernel.bytes } : null,
   }, null, 2) + '\n');
   await mkdir(output, { recursive: true });
   const asset = path.join(output, name);

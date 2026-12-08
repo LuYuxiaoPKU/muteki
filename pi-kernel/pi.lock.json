@@ -3,6 +3,13 @@
   "comment": "Pinned Pi runtime for the muteki-pi kernel. Bump `version`, run pi-kernel/scripts/pi-sync.sh, then pi-kernel/compat/probe.sh. See UPSTREAM.md.",
   "package": "@earendil-works/pi-coding-agent",
   "version": "1.8.0",
+  "source": {
+    "comment": "The kernel builds Pi from this source instead of downloading the npm release. `pi-vendor.sh` materialises vendor/upstream-pi at `commit`; `pi-build.sh` builds it. `version` must match the tag.",
+    "repo": "https://github.com/earendil-works/pi.git",
+    "tag": "v1.8.0",
+    "commit": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+    "vendor_path": "vendor/upstream-pi"
+  },
   "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.8.0.tgz",
   "license": "MIT",
   "node_engine": ">=22.19.0",

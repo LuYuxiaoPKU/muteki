@@ -27,12 +27,18 @@ exists at `vendor/upstream-tcode/crates/agent/src/pi.rs`: a persistent
 
 1. **A single-engine gate** — the catalog holds one descriptor, so the product
    surface is pi-only by construction (`MANIFEST.md` entry D1/D2).
-2. **A kernel-owned Pi runtime** — `pi-home/`, provisioned at a pinned version,
-   resolved before any globally installed `pi` (`pi.lock.json`,
-   `scripts/pi-sync.sh`).
-3. **A protocol gate** — `compat/probe.sh` proves a new Pi version still speaks
+2. **A built-in Pi runtime** — Pi's source is vendored (`vendor/upstream-pi`,
+   pinned in `pi.lock.json`) and built into `pi-home/` by
+   `scripts/pi-build.sh`; it is the only automatic binary source, so the
+   integration cannot silently drive the machine's own `pi` (`MANIFEST.md`
+   K1/K3).
+3. **Directory isolation** — every pi child runs with a kernel-owned
+   `PI_CODING_AGENT_DIR`, so sessions, skills, extensions, MCP config and the
+   login never touch `$HOME/.pi` (`MANIFEST.md` K4,
+   `crates/server/src/agent_runtime/isolation.rs`).
+4. **A protocol gate** — `compat/probe.sh` proves a new Pi version still speaks
    what the adapter expects, *before* the version bump lands.
-4. **Replayable divergence** — `deletions.txt` + `scripts/replay-deletions.sh`
+5. **Replayable divergence** — `deletions.txt` + `scripts/replay-deletions.sh`
    turn "remove the other engines" into a script instead of a manual merge
    ritual.
 
@@ -40,13 +46,16 @@ exists at `vendor/upstream-tcode/crates/agent/src/pi.rs`: a persistent
 
 ```
 pi-kernel/
-├── pi.lock.json          pinned Pi version, transport, required RPC surface
+├── pi.lock.json          pinned Pi source commit + npm fallback, transport, required RPC surface
 ├── deletions.txt         every path this build deletes from upstream
 ├── MANIFEST.md           every change we make to upstream files
 ├── UPSTREAM.md           the two sync runbooks (muteki upstream, Pi upstream)
-├── pi-home/              provisioned Pi (gitignored, created by pi-sync.sh)
+├── build/                build harness for the vendored source (our package.json)
+├── pi-home/              built Pi (gitignored, created by pi-vendor.sh + pi-build.sh)
 ├── scripts/
-│   ├── pi-sync.sh               install/switch the kernel Pi runtime
+│   ├── pi-vendor.sh             materialise/verify vendor/upstream-pi at the pin
+│   ├── pi-build.sh              build that source into pi-home
+│   ├── pi-sync.sh               switch releases; registry/import fallbacks
 │   ├── replay-deletions.sh      re-apply deletions after an upstream merge
 │   └── verify-single-engine.sh  assert the tree is still pi-only
 └── compat/
@@ -57,10 +66,17 @@ pi-kernel/
     └── VERSIONS.md              version compatibility matrix
 ```
 
+`vendor/upstream-pi/` (repo root) is the pinned Pi source: the packages the
+`coding-agent` build needs, copied unmodified, with tests/docs/examples pruned.
+`VENDOR.md` records what is kept and why; `VENDOR.sha256` is the integrity gate.
+
 ## Daily commands
 
 ```bash
-pi-kernel/scripts/pi-sync.sh                 # provision pinned Pi into pi-home/
+pi-kernel/scripts/pi-vendor.sh               # (re)materialise vendor/upstream-pi at the pin
+pi-kernel/scripts/pi-build.sh                # build that source into pi-home/ (npm ci + tsc + esbuild)
+pi-kernel/scripts/pi-sync.sh                 # same, via the default entry point; switch/registry fallbacks
+pi-kernel/scripts/pi-node.sh --use <dir>     # carry a Node runtime inside pi-home (for bundles)
 pi-kernel/compat/probe.sh                    # is this Pi compatible with the adapter?
 pi-kernel/compat/smoke.sh                    # does the kernel pi complete a turn?
 pi-kernel/compat/e2e.py                      # does the server drive it end to end?

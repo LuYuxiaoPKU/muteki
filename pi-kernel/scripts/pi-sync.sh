@@ -2,11 +2,14 @@
 # Provision the kernel-owned Pi runtime into pi-kernel/pi-home.
 #
 # Usage:
-#   pi-sync.sh                 # install the version pinned in pi-kernel/pi.lock.json
-#   pi-sync.sh <version>       # install a specific version from the npm registry
+#   pi-sync.sh                 # build the pinned source (vendor/upstream-pi)
+#   pi-sync.sh --registry <v>  # install a released version from the npm registry
 #   pi-sync.sh --import <dir>  # offline bootstrap: copy an existing managed release
+#   pi-sync.sh --use <version> # switch the launcher to an already installed release
 #   pi-sync.sh --current       # print the provisioned version
 #
+# The default path builds Pi from the vendored source (`pi-build.sh`), so the
+# runtime is this repository's own build rather than whatever npm or PATH offers.
 # After every install the compat probe decides whether the server may use it.
 set -eu
 
@@ -15,7 +18,7 @@ root=$(CDPATH= cd -- "$here/.." && pwd)
 home_dir=$root/pi-home
 lock=$root/pi.lock.json
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 
 pinned_version() {
   sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$lock" | head -1
@@ -71,12 +74,41 @@ elif [ -s "$pi_kernel_home/node-path" ]; then
 elif [ -x "${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current/bin/node" ]; then
   pi_node_bin=${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current/bin
 fi
+# A packaged bundle ships `node/` next to the kernel home and records it as a
+# relative path, so the runtime travels with the build instead of depending on
+# whatever node the host happens to have.
+if [ -n "$pi_node_bin" ]; then
+  case "$pi_node_bin" in
+    /*) ;;
+    *) pi_node_bin=$pi_kernel_home/$pi_node_bin ;;
+  esac
+fi
 if [ -n "$pi_node_bin" ] && [ -d "$pi_node_bin" ]; then
   PATH=$pi_node_bin:$PATH
   export PATH
 fi
 PI_MANAGED_INSTALL_ROOT=$pi_kernel_home/install
 export PI_MANAGED_INSTALL_ROOT
+# Directory isolation: this launcher runs the kernel's own Pi, so it must never
+# fall back to the machine's ~/.pi. Callers that own the session (the server)
+# set PI_CODING_AGENT_DIR explicitly and win; everything else lands in
+# pi-home/agent. Same for scratch files, which otherwise share /tmp.
+if [ -z "${PI_CODING_AGENT_DIR:-}" ]; then
+  PI_CODING_AGENT_DIR=$pi_kernel_home/agent
+  mkdir -p "$PI_CODING_AGENT_DIR" 2>/dev/null || true
+  export PI_CODING_AGENT_DIR
+fi
+if [ -z "${TMPDIR:-}" ]; then
+  TMPDIR=$pi_kernel_home/tmp
+  mkdir -p "$TMPDIR" 2>/dev/null || true
+  export TMPDIR
+fi
+# No update checks against the npm registry: this runtime is pinned and built
+# from the vendored source, so a self-update would replace it with a stranger.
+if [ -z "${PI_SKIP_VERSION_CHECK:-}" ]; then
+  PI_SKIP_VERSION_CHECK=1
+  export PI_SKIP_VERSION_CHECK
+fi
 exec "$pi_release_bin" "$@"
 LAUNCHER
   chmod +x "$home_dir/bin/pi"
@@ -129,6 +161,15 @@ PKG
   printf '%s\n' "$version"
 }
 
+use_release() {
+  version=$1
+  [ -x "$home_dir/install/releases/$version/node_modules/.bin/pi" ] || {
+    printf 'pi-kernel: %s is not an installed release\n' "$version" >&2
+    exit 1
+  }
+  write_current "$version"
+}
+
 mkdir -p "$home_dir/install/releases"
 
 case "${1:-}" in
@@ -136,16 +177,31 @@ case "${1:-}" in
   --current)
     [ -s "$home_dir/install/current-version" ] && cat "$home_dir/install/current-version" || { printf 'pi-kernel: nothing provisioned\n' >&2; exit 1; }
     exit 0 ;;
+  --use)
+    [ $# -ge 2 ] || { usage; exit 2; }
+    use_release "$2"
+    ;;
   --import)
     [ $# -ge 2 ] || { usage; exit 2; }
     import_release "$2"
     ;;
+  --registry)
+    [ $# -ge 2 ] || { usage; exit 2; }
+    install_from_registry "$2"
+    ;;
   "")
+    # The default is the source build: the runtime is a build of the vendored
+    # tree, not the npm publication (the two are not guaranteed to be the same
+    # bytes). The registry path stays for a host that has no vendored source.
+    if [ -d "$root/../vendor/upstream-pi" ]; then
+      exec "$here/pi-build.sh"
+    fi
     version=$(pinned_version)
     [ -n "$version" ] || { printf 'pi-kernel: pi.lock.json has no version\n' >&2; exit 1; }
     install_from_registry "$version"
     ;;
   *)
+    # Backwards compatible: a bare version installs that npm release.
     install_from_registry "$1"
     ;;
 esac

@@ -10,6 +10,11 @@
 >    裁剪只换来编译期整洁，却留下永久合并成本。
 > 3. **pi 已从 1.7.0 升到 1.8.0**：走的是本文设计的门禁流程（`pi-sync.sh` →
 >    `probe.sh` → `smoke.sh` → `compat/e2e.py`），过程记在 `compat/VERSIONS.md`。
+> 4. **pi 自源码构建、并完全内置**（`MANIFEST.md` K3/K4/K5）：源码 vendor 在
+>    `vendor/upstream-pi`（pin 到 tag/commit），由 `scripts/pi-build.sh` 构建进
+>    `pi-home`；内核引擎不再回落到 PATH 上的 pi；每个 pi 子进程都拿到
+>    `PI_CODING_AGENT_DIR` 下的自有目录；发布包（web / macOS）携带运行时，
+>    `scripts/pi-node.sh` 可把 Node 也一并纳入。
 
 > 目标仓库：`/home/luyx/muteki-pi`　源仓库：`/home/luyx/muteki/muteki`
 

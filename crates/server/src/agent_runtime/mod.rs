@@ -15,6 +15,7 @@ pub mod credentials;
 mod claude_plan_tests;
 pub mod descriptors;
 pub mod host_login;
+pub mod isolation;
 pub mod ledger;
 pub mod pool;
 pub mod translate;

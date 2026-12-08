@@ -75,6 +75,25 @@ else
   bad "kernel pi resolution is missing from agent_runtime/binaries.rs"
 fi
 
+# 3b. ...and has no quiet fallback to a foreign pi when the kernel runtime is
+#     absent: a missing runtime must be an error, not a PATH lookup.
+if grep -q 'runtime.kernel_missing' "$repo/crates/server/src/agent_runtime/binaries.rs" 2>/dev/null \
+  && grep -q 'fn kernel_off' "$repo/crates/server/src/agent_runtime/binaries.rs" 2>/dev/null; then
+  ok "kernel pi is required (foreign pi only via MUTEKI_PI_BIN / MUTEKI_PI_KERNEL_OFF)"
+else
+  bad "binaries.rs would fall back to a foreign pi for the kernel engine"
+fi
+
+# 3c. Every pi child is given an agent directory under the state dir, so nothing
+#     under ~/.pi is read or written.
+if [ -f "$repo/crates/server/src/agent_runtime/isolation.rs" ] \
+  && grep -q 'PI_CODING_AGENT_DIR' "$repo/crates/server/src/agent_runtime/isolation.rs" 2>/dev/null \
+  && grep -q 'isolation::agent_home' "$repo/crates/server/src/native_chat.rs" 2>/dev/null; then
+  ok "pi agent directories are kernel-owned (agent_runtime/isolation.rs)"
+else
+  bad "pi agent-directory isolation is missing"
+fi
+
 # 4. The transport enum cannot dispatch to a driver that no longer exists.
 if grep -q 'pub const KERNEL_ENGINE: &str = "pi"' "$repo/crates/server/src/agent_runtime/descriptors.rs" 2>/dev/null \
   && grep -q 'pub const KERNEL_ADAPTER: &str = "pi.rpc"' "$repo/crates/server/src/agent_runtime/descriptors.rs" 2>/dev/null; then
@@ -84,10 +103,33 @@ else
 fi
 
 # 5. The kernel assets are in place.
-for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/deletions.txt; do
+for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/build/package.json pi-kernel/deletions.txt; do
   [ -e "$repo/$file" ] || bad "missing kernel asset: $file"
 done
 [ -f "$list" ] && ok "kernel assets present"
+
+# 6. The vendored Pi source is unmodified and still at the pinned commit.
+vendor=$repo/vendor/upstream-pi
+if [ -d "$vendor" ]; then
+  if sh "$here/pi-vendor.sh" --check >/dev/null 2>&1; then
+    ok "vendor/upstream-pi matches VENDOR.sha256"
+  else
+    bad "vendor/upstream-pi drifted from its manifest (run pi-vendor.sh)"
+  fi
+  pinned=$(python3 - "$repo/pi-kernel/pi.lock.json" <<'PY'
+import json, sys
+print((json.load(open(sys.argv[1], encoding="utf-8")).get("source") or {}).get("commit", ""))
+PY
+)
+  vendored=$(sed -n 's/^| commit | \([0-9a-f]\{7,40\}\) |$/\1/p' "$vendor/VENDOR.md" 2>/dev/null | head -1)
+  if [ -n "$pinned" ] && [ "$pinned" = "$vendored" ]; then
+    ok "vendored source is at the pinned commit (${pinned%"${pinned#????????}"})"
+  else
+    bad "vendor is at '${vendored:-?}', pi.lock.json pins '${pinned:-?}'"
+  fi
+else
+  bad "vendor/upstream-pi is missing (run pi-kernel/scripts/pi-vendor.sh)"
+fi
 
 [ "$fail" -eq 0 ] && printf 'pi-only verification: PASS\n' || printf 'pi-only verification: FAIL\n'
 exit "$fail"

@@ -10,7 +10,11 @@
 //!
 //! The kernel step is what makes "integration only points at the internal pi"
 //! true rather than aspirational: a provisioned `pi-kernel/pi-home` wins over
-//! whatever `pi` the machine happens to have installed.
+//! whatever `pi` the machine happens to have installed. For the kernel engine it
+//! is also the *only* automatic source — if the kernel runtime is missing, this
+//! is an error rather than a quiet fallback to `PATH`, so a deployment can never
+//! end up driving the machine's own pi by accident. `MUTEKI_PI_KERNEL_OFF=1`
+//! and `MUTEKI_PI_BIN` are the two deliberate ways to say otherwise.
 
 use super::{RuntimeError, descriptors::EngineDescriptor};
 use std::{
@@ -277,13 +281,15 @@ async fn runs(path: &Path) -> bool {
 ///
 /// `MUTEKI_PI_KERNEL_OFF=1` skips the whole step, for deliberately debugging a
 /// foreign `pi`. Nothing else can make this build ignore its own kernel.
+pub fn kernel_off() -> bool {
+    crate::shell_env::var("MUTEKI_PI_KERNEL_OFF").is_some_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0"
+    })
+}
+
 pub fn kernel_pi() -> Option<PathBuf> {
-    if crate::shell_env::var("MUTEKI_PI_KERNEL_OFF")
-        .is_some_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0"
-        })
-    {
+    if kernel_off() {
         return None;
     }
 
@@ -333,10 +339,14 @@ pub async fn resolve(
     descriptor: &EngineDescriptor,
     explicit: Option<&Path>,
 ) -> Result<Resolved, RuntimeError> {
-    let kernel = (descriptor.identity.engine == super::descriptors::KERNEL_ENGINE)
-        .then(kernel_pi)
-        .flatten();
-    resolve_with(descriptor, explicit, kernel).await
+    let kernel_engine = descriptor.identity.engine == super::descriptors::KERNEL_ENGINE;
+    let kernel = kernel_engine.then(kernel_pi).flatten();
+    // The kernel engine must run the kernel runtime: falling through to `PATH`
+    // would make this build silently drive the machine's own pi. The two
+    // deliberate exceptions are `MUTEKI_PI_KERNEL_OFF` (debug a foreign pi) and
+    // `MUTEKI_PI_BIN` (name the binary yourself).
+    let kernel_required = kernel_engine && !kernel_off();
+    resolve_with(descriptor, explicit, kernel, kernel_required).await
 }
 
 /// `resolve` with the kernel runtime injected.
@@ -349,6 +359,7 @@ async fn resolve_with(
     descriptor: &EngineDescriptor,
     explicit: Option<&Path>,
     kernel: Option<PathBuf>,
+    kernel_required: bool,
 ) -> Result<Resolved, RuntimeError> {
     if let Some(path) = explicit.filter(|path| !path.as_os_str().is_empty()) {
         return Ok(Resolved {
@@ -366,6 +377,24 @@ async fn resolve_with(
         });
     }
     let spec = descriptor.binary;
+    if kernel_required {
+        if let Some(value) = crate::shell_env::var(spec.env_override) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Ok(Resolved {
+                    path: expand_home(trimmed),
+                    source: "env",
+                });
+            }
+        }
+        return Err(RuntimeError::new(
+            "runtime.kernel_missing",
+            format!(
+                "内置 {} 运行时不可用：先运行 pi-kernel/scripts/pi-build.sh，或设置 {} 指定另一个二进制（MUTEKI_PI_KERNEL_OFF=1 可临时跳过内置运行时）。",
+                descriptor.identity.display_name, spec.env_override
+            ),
+        ));
+    }
     if let Some(value) = crate::shell_env::var(spec.env_override) {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
@@ -446,7 +475,7 @@ mod tests {
             std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod stub");
         }
-        let resolved = resolve_with(descriptor, None, Some(kernel.clone()))
+        let resolved = resolve_with(descriptor, None, Some(kernel.clone()), true)
             .await
             .expect("the kernel runtime resolves");
         assert_eq!(resolved.source, "kernel");
@@ -454,11 +483,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_kernel_path_that_cannot_run_falls_through_to_the_ordinary_order() {
+    async fn a_kernel_runtime_that_cannot_run_is_fatal_for_the_kernel_engine() {
         let descriptor = super::super::descriptors::find("pi").expect("pi");
-        // No kernel runtime and no PATH hit for a name nobody installs.
         let absent = PathBuf::from("/nonexistent/kernel/pi-home/bin/pi");
-        let resolved = resolve_with(descriptor, None, Some(absent)).await;
+        // A `pi` on PATH must not stand in for the kernel runtime: that is how a
+        // deployment silently ends up driving the machine's own pi.
+        let error = resolve_with(descriptor, None, Some(absent.clone()), true)
+            .await
+            .expect_err("the kernel engine refuses to fall back");
+        assert_eq!(error.code, "runtime.kernel_missing");
+        assert!(error.message.contains("pi-build.sh"));
+    }
+
+    #[tokio::test]
+    async fn kernel_discovery_can_still_fall_through_when_it_is_switched_off() {
+        let descriptor = super::super::descriptors::find("pi").expect("pi");
+        let absent = PathBuf::from("/nonexistent/kernel/pi-home/bin/pi");
+        let resolved = resolve_with(descriptor, None, Some(absent), false).await;
         assert_ne!(resolved.map(|r| r.source).ok(), Some("kernel"));
     }
 
@@ -471,7 +512,7 @@ mod tests {
             known_good: &[],
         };
         // No kernel runtime and no PATH hit for a name nobody installs.
-        let error = resolve_with(&descriptor, None, None).await.unwrap_err();
+        let error = resolve_with(&descriptor, None, None, false).await.unwrap_err();
         assert_eq!(error.code, "runtime.binary_missing");
         assert!(error.message.contains("MUTEKI_TEST_MISSING_ENGINE_BIN"));
     }

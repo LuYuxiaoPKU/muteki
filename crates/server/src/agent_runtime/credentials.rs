@@ -647,6 +647,16 @@ fn pi_account_env(
         env.push(("MUTEKI_PI_MODEL".into(), model_id.to_owned()));
     } else if let Some(secret) = secret {
         env.push(("OPENAI_API_KEY".into(), secret.to_owned()));
+        // A key-only account still gets an agent directory of its own: pi keeps
+        // sessions, skills and its debug log there, and the default would be the
+        // machine's `~/.pi/agent`.
+        let home = super::isolation::agent_home(state_dir, &format!("account-{account_id}"));
+        super::isolation::ensure_private(&home)
+            .map_err(|error| RuntimeError::new("credential.material_invalid", error))?;
+        env.push((
+            super::isolation::AGENT_DIR_ENV.into(),
+            home.to_string_lossy().into_owned(),
+        ));
     }
     Ok(env)
 }
@@ -688,7 +698,7 @@ fn check_host_login_status(
     }
 }
 
-async fn system(engine: &EngineDescriptor) -> Result<Resolved, RuntimeError> {
+async fn system(engine: &EngineDescriptor, state_dir: &Path) -> Result<Resolved, RuntimeError> {
     let id = engine.engine();
     let mut env = Vec::new();
     for key in engine.public()["credentials"]["env_keys"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -705,7 +715,27 @@ async fn system(engine: &EngineDescriptor) -> Result<Resolved, RuntimeError> {
     }
     let detected = host_login::detect(id, true).await;
     let status = if detected != host_login::DISABLED && !env.is_empty() { host_login::PRESENT } else { detected };
-    check_host_login_status(engine, status, env)
+    let mut resolved = check_host_login_status(engine, status, env)?;
+    // The host login is *copied* into the service's own agent directory instead
+    // of being shared: pointing pi at `~/.pi/agent` would also point it at the
+    // machine's sessions, skills, extensions, MCP servers and logs. Only
+    // auth.json and models.json cross the boundary (see `isolation`).
+    let home_var = engine.public()["environment"]["home_env_var"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(super::isolation::AGENT_DIR_ENV);
+    let home = super::isolation::agent_home(state_dir, "system");
+    if let Some(source) = host_login::login_root(id) {
+        super::isolation::seed_from_host(&source, &home)
+            .map_err(|error| RuntimeError::new("credential.material_invalid", error))?;
+    } else {
+        super::isolation::ensure_private(&home)
+            .map_err(|error| RuntimeError::new("credential.material_invalid", error))?;
+    }
+    resolved
+        .env
+        .push((home_var.to_owned(), home.to_string_lossy().into_owned()));
+    Ok(resolved)
 }
 
 pub async fn resolve(
@@ -717,7 +747,7 @@ pub async fn resolve(
 ) -> Result<Resolved, RuntimeError> {
     let name = engine.engine();
     let id = match canonical(credential_id, name)? {
-        CredentialRef::System(_) => return system(engine).await,
+        CredentialRef::System(_) => return system(engine, state_dir).await,
         CredentialRef::Account(id) => id,
     };
     if engine.login.system_login_only {
@@ -1057,6 +1087,45 @@ mod tests {
         assert_eq!(models["providers"]["muteki"]["models"][0]["input"], json!(["text", "image"]));
         assert_eq!(settings["compaction"]["reserveTokens"], 65_536);
         assert_eq!(settings["compaction"]["keepRecentTokens"], 20_000);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_system_login_is_copied_into_a_kernel_owned_agent_directory() {
+        // The host login is the credential *source*; the runtime must not be
+        // pointed at the host agent directory itself, or it would write this
+        // build's sessions, skills and logs into the machine's pi.
+        let host = std::env::temp_dir().join(format!("muteki-host-pi-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(host.join("sessions")).unwrap();
+        std::fs::write(host.join("auth.json"), "{\"openai\":{\"key\":\"synthetic\"}}").unwrap();
+        std::fs::write(host.join("models.json"), "{\"providers\":{}}").unwrap();
+        std::fs::write(host.join("sessions").join("s.jsonl"), "{}").unwrap();
+        // SAFETY: test-only. `PI_CODING_AGENT_DIR` is not read by another test in
+        // this crate, and the variable is removed before the test returns.
+        unsafe { std::env::set_var("PI_CODING_AGENT_DIR", &host) };
+
+        let store = Store::open(":memory:").unwrap();
+        let state = std::env::temp_dir().join(format!("muteki-sysstate-{}", uuid::Uuid::new_v4()));
+        let resolved = resolve(&store, &state, find("pi").unwrap(), "system:pi", None)
+            .await
+            .expect("the host login resolves");
+        unsafe { std::env::remove_var("PI_CODING_AGENT_DIR") };
+
+        assert_eq!(resolved.credential_id, "system:pi");
+        let home = std::path::PathBuf::from(
+            resolved
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "PI_CODING_AGENT_DIR")
+                .map(|(_, v)| v.as_str())
+                .expect("the agent directory is named"),
+        );
+        assert_eq!(home, state.join("pi-agent").join("system"));
+        assert!(home.join("auth.json").is_file(), "the login is copied");
+        assert!(home.join("models.json").is_file());
+        assert!(!home.join("sessions").exists(), "nothing else crosses over");
+        std::fs::remove_dir_all(&host).unwrap();
         std::fs::remove_dir_all(&state).unwrap();
     }
 }

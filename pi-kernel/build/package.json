@@ -1,0 +1,27 @@
+{
+  "name": "muteki-pi-kernel-build",
+  "private": true,
+  "type": "module",
+  "comment": "Build harness for vendor/upstream-pi. Copied next to the vendored packages by pi-kernel/scripts/pi-build.sh. It exists so the vendored tree can stay byte-identical to upstream: the workspace list is ours, not upstream's (no apps/, no evals).",
+  "workspaces": [
+    "packages/telemetry",
+    "packages/schema",
+    "packages/chord",
+    "packages/tui",
+    "packages/codemode",
+    "packages/mcp",
+    "packages/ai",
+    "packages/durable",
+    "packages/env",
+    "packages/agent",
+    "packages/coding-agent"
+  ],
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

@@ -5,6 +5,7 @@ import { chmod, copyFile, cp, lstat, mkdir, open, readdir, readFile, rename, rm,
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { buildFrontend, cargo } from './build-steps.mjs';
+import { copyKernelPi } from './kernel-pi.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = new Set();
 const values = {};
@@ -164,6 +165,9 @@ try {
     }
   }
   const licenses = path.join(resources, 'licenses');
+  // The kernel Pi runtime, at the app root so the server's ancestor walk finds
+  // `pi-kernel/pi-home/bin/pi` from `Contents/MacOS/muteki-server`.
+  const kernel = await copyKernelPi(root, staging);
   await mkdir(licenses, { recursive: true });
   await copyFile(path.join(root, 'LICENSE'), path.join(licenses, 'Muteki-LICENSE'));
   await copyFile(path.join(frontend, 'THIRD_PARTY_NOTICES.md'), path.join(licenses, 'Frontend-THIRD_PARTY_NOTICES.md'));
@@ -211,6 +215,11 @@ try {
   await mkdir(path.join(resources, 'runtime'), { recursive: true });
   await writeFile(path.join(resources, 'runtime/manifest.json'), `${JSON.stringify({ platform: 'darwin', arch, version }, null, 2)}\n`);
   const signArgs = ['--force', '--sign', signIdentity, '--timestamp=none'];
+  // Nested Mach-O code (the bundled Node runtime, any native .node module) must
+  // be signed before the app seal, or `--verify --deep` rejects the bundle.
+  for (const nested of kernel ? await findMachOBinaries(path.join(staging, 'pi-kernel')) : []) {
+    run('codesign', [...signArgs, nested]);
+  }
   run('codesign', [...signArgs, '--identifier', `${bundleId}.server`, path.join(macos, 'muteki-server')]);
   run('codesign', [...signArgs, '--identifier', bundleId, staging]);
   run('codesign', ['--verify', '--deep', '--strict', staging]);

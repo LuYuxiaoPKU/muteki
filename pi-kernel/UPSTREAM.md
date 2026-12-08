@@ -7,7 +7,7 @@ hand-merge of a large diff.
 | Upstream | What arrives | Where it lands |
 |---|---|---|
 | `FishCodeTech/muteki` (via `LuYuxiaoPKU/muteki`) | the whole control plane | `git merge upstream/main` |
-| `@earendil-works/pi-coding-agent` | the engine runtime | `pi-kernel/pi.lock.json` + `scripts/pi-sync.sh` |
+| `@earendil-works/pi-coding-agent` | the engine runtime | `pi-kernel/pi.lock.json` + `vendor/upstream-pi` (`scripts/pi-vendor.sh`, `scripts/pi-build.sh`) |
 
 ---
 
@@ -100,13 +100,25 @@ instead closed at the descriptor layer. See `MANIFEST.md` N1.
 
 ## 2. Pi upstream
 
-`pi-kernel/pi.lock.json` is the single source of truth for the Pi version.
+`pi-kernel/pi.lock.json` is the single source of truth for the Pi version, and
+it pins two things:
+
+| pin | field | what it drives |
+|---|---|---|
+| source commit | `source.tag` / `source.commit` | `vendor/upstream-pi`, what the kernel is **built from** (`pi-build.sh`) |
+| npm release | `version` / `resolved` | the fallback install (`pi-sync.sh --registry <v>`) |
+
+The source pin is the authoritative one. `vendor/upstream-pi` is a pruned,
+unmodified copy of that commit; `vendor/upstream-pi/VENDOR.sha256` is what makes
+"unmodified" checkable (`pi-vendor.sh --check`).
 
 ### Bumping Pi
 
 ```bash
-# 1. Try the new version in the kernel home.
-pi-kernel/scripts/pi-sync.sh 1.8.0
+# 1. Move the pin, then re-vendor and rebuild.
+$EDITOR pi-kernel/pi.lock.json          # version + source.tag + source.commit
+pi-kernel/scripts/pi-vendor.sh          # clone the tag, prune, write VENDOR.sha256
+pi-kernel/scripts/pi-build.sh           # npm ci + upstream builds -> pi-home release
 
 # 2. The gate.
 pi-kernel/compat/probe.sh
@@ -114,8 +126,9 @@ pi-kernel/compat/smoke.sh            # one turn, both `-p` and `--rpc`
 pi-kernel/compat/e2e.py              # the same turn through the server
 ```
 
-- **Exit 0** — the pinned surface is intact. Edit `version` and `resolved` in
-  `pi.lock.json`, commit `pi.lock.json` + `compat/VERSIONS.md`.
+- **Exit 0** — the pinned surface is intact. Commit `pi.lock.json`,
+  `vendor/upstream-pi/`, `pi-kernel/build/package-lock.json` (first build after a
+  dependency change regenerates it) and `compat/VERSIONS.md`.
 - **Exit 1** — protocol drift. Do **not** bump the lock. Record which checks
   failed in `compat/VERSIONS.md`, look at `vendor/upstream-tcode/crates/agent/src/pi.rs`
   for the code that consumes the drifted field, and either patch the adapter or
@@ -124,14 +137,37 @@ pi-kernel/compat/e2e.py              # the same turn through the server
 - **Exit 2** — pi could not be run at all (no runtime / bad provision). Fix
   provisioning before reading anything into the result.
 
+`pi-build.sh` needs network exactly once per dependency change: the `npm ci`
+that fetches the pinned tree. Everything else — TypeScript, esbuild, the bundle
+— runs offline, and `pi-ai`'s provider data is seeded from the published package
+instead of models.dev.
+
 ### Rolling back
 
 ```bash
-pi-kernel/scripts/pi-sync.sh <previous-version>   # the launcher switches atomically
+pi-kernel/scripts/pi-sync.sh --use <previous-version>   # the launcher switches atomically
 ```
 
 `pi-home/install/releases/<version>` keeps every provisioned version side by
-side; `install/current-version` is the switch.
+side; `install/current-version` is the switch. A release built from source and
+one imported from the registry are interchangeable from the launcher's point of
+view; `BUILD_INFO.json` in each release says which it is.
+
+### Isolation from the machine's own pi
+
+The kernel runtime is not only *resolved* first (K1), it is the only automatic
+source: a missing runtime is `runtime.kernel_missing`, not a PATH fallback. So
+"which pi is this build running" has one answer unless an operator says
+otherwise (`MUTEKI_PI_BIN`, `MUTEKI_PI_KERNEL_OFF=1`).
+
+Its directories are equally closed (K4): every pi child gets
+`PI_CODING_AGENT_DIR` under the service's state dir — `auth.json`,
+`settings.json`, `mcp.json`, `sessions/`, `skills/`, `themes/`, `tmp/` and the
+debug log all live there — and `pi-home/bin/pi` defaults to `pi-home/agent`,
+`pi-home/tmp` for anything run by hand. The `system:` credential is the one
+place host state crosses the boundary, and it crosses as a **copy** of
+`auth.json`/`models.json`, so the machine's pi keeps its sessions and login.
+
 
 ### What the probe protects
 

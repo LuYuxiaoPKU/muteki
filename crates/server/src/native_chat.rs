@@ -585,10 +585,22 @@ async fn instance_config(s: &AppState, plan: &TurnPlan) -> Result<InstanceConfig
     let mut extra_args = strings(&row["launch_args"]);
     extra_args.extend(strings(&row["extra_args"]));
     extra_args.extend(crate::runtime_api::transport_args(&plan.adapter_id, &row["transport"]));
+    // `home` is applied after the env pairs, so it wins. In the kernel engine's
+    // case "unset" must not mean "whatever the parent process has": that is how
+    // pi ends up writing its sessions into the machine's `~/.pi/agent`. The
+    // credential projection already names an agent directory for every pi
+    // account; this is the backstop for a configuration that carries none.
+    let home = match field(&row, "home").map(PathBuf::from) {
+        Some(home) => Some(home),
+        None if !env.iter().any(|(key, _)| key == "PI_CODING_AGENT_DIR") => {
+            Some(crate::agent_runtime::isolation::agent_home(&state_dir(s), "default"))
+        }
+        None => None,
+    };
     Ok(InstanceConfig {
         binary: field(&row, "binary_path").map(PathBuf::from),
         env,
-        home: field(&row, "home").map(PathBuf::from),
+        home,
         extra_args,
     })
 }

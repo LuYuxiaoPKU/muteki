@@ -97,8 +97,14 @@ back after a merge.
   ancestors of the working directory. Each is checked for
   `pi-kernel/pi-home/bin/pi` and `pi-home/bin/pi`.
 - **escape hatch** `MUTEKI_PI_KERNEL_OFF=1` skips the step.
-- **replay** One function plus three lines in `resolve()`. Low conflict, easy to
-  re-apply.
+- **required, not preferred** for the kernel engine a *missing or unrunnable*
+  kernel runtime is now `runtime.kernel_missing` instead of a fall-through to
+  `MUTEKI_PI_BIN`/`PATH`. A fall-through is invisible at runtime and is exactly
+  how a deployment ends up driving the machine's own pi while claiming to be the
+  kernel build. The two deliberate ways to run something else are
+  `MUTEKI_PI_BIN` (named by the operator) and `MUTEKI_PI_KERNEL_OFF=1`.
+- **replay** One function plus the head of `resolve()`/`resolve_with()`. Low
+  conflict, easy to re-apply.
 
 ### K2 — Kernel assets (new files only)
 
@@ -106,6 +112,92 @@ back after a merge.
   `pi-kernel/MANIFEST.md`, `pi-kernel/deletions.txt`,
   `pi-kernel/scripts/*.sh`, `pi-kernel/compat/*`, `pi-kernel/.gitignore`
 - **kind** new · **replay** never conflicts (no upstream counterpart)
+
+### K3 — Pi is built from vendored source, not downloaded
+
+- **files** `vendor/upstream-pi/`, `pi-kernel/build/package.json`,
+  `pi-kernel/scripts/pi-vendor.sh`, `pi-kernel/scripts/pi-build.sh`,
+  `pi-kernel/pi.lock.json` (`source` block)
+- **kind** new · **replay** never conflicts (no upstream counterpart)
+- **what** the kernel runtime is a build of the pinned Pi source
+  (`vendor/upstream-pi`, pruned unmodified copy of tag `v1.8.0` at commit
+  `867444a`), not the npm publication:
+  - `pi-vendor.sh` materialises the tree from a clone at the pinned commit and
+    records every file in `VENDOR.sha256`; `--check` is the integrity gate.
+  - `pi-build.sh` copies the tree into `pi-home/build/<version>`, installs the
+    pinned dependency tree with the harness in `pi-kernel/build/`, runs
+    upstream's own per-package builds, and assembles a release whose layout
+    matches an npm install (`node_modules/.bin/pi`), so the launcher, the compat
+    probe and `PI_MANAGED_INSTALL_ROOT` handling are unchanged.
+  - the release carries `BUILD_INFO.json` (commit, node, bundle hash) so the
+    runtime can be traced back to a source commit.
+- **why** "内置 pi 源码" and a reproducible runtime: the npm tarball is a
+  different artifact from the tagged source, and the source build is what makes
+  the runtime patchable and offline-installable.
+- **not upstream-faithful on purpose** two build inputs are ours:
+  `pi-kernel/build/package.json` (workspace list without `apps/` or `evals`) and
+  the `pi-ai` provider data, which upstream generates from models.dev and
+  `pi-build.sh` seeds from the same version's published `@earendil-works/pi-ai`.
+  Both are recorded in `vendor/upstream-pi/VENDOR.md`.
+- **fallbacks** `pi-sync.sh --registry <v>` (npm) and `--import <dir>` (offline
+  copy of an existing managed release) still exist for a host without the vendor
+  tree; the default is the source build.
+- **gate** `pi-vendor.sh --check` + `pi-kernel/scripts/verify-single-engine.sh`.
+
+### K4 — Every pi child gets a kernel-owned agent directory
+
+- **files** `crates/server/src/agent_runtime/isolation.rs` *(new)*,
+  `crates/server/src/agent_runtime/credentials.rs` (`system()`, key-only
+  branch), `crates/server/src/native_chat.rs` (`instance_config`),
+  `pi-kernel/scripts/pi-sync.sh` (launcher)
+- **kind** new + edit
+- **what** pi keeps everything user-level (`auth.json`, `settings.json`,
+  `mcp.json`, `sessions/`, `skills/`, `themes/`, `tmp/extensions/`, its debug
+  log) in `PI_CODING_AGENT_DIR`, and falls back to `~/.pi/agent` when it is
+  unset. Every spawn now names a directory under `<state>/pi-agent/…`:
+  - muteki-provider accounts keep their existing per-account, per-model profile
+    under `<state>/runtime-credentials/…` (unchanged),
+  - key-only accounts get `<state>/pi-agent/account-<id>`,
+  - the `system:` (host login) credential gets `<state>/pi-agent/system`,
+    **seeded** with the host's `auth.json`/`models.json` (copied, never shared:
+    sharing the directory would share sessions, skills, extensions and logs),
+  - a configuration with no agent directory at all gets `<state>/pi-agent/default`,
+  - direct CLI use of `pi-home/bin/pi` gets `pi-home/agent`, plus
+    `TMPDIR=pi-home/tmp` and `PI_SKIP_VERSION_CHECK=1` from the launcher.
+- **why** "与机器上其他 pi 隔离": with the agent directory named, nothing under
+  `$HOME/.pi` is read or written by this build, and the machine's own pi keeps
+  its sessions and login untouched.
+- **not isolated on purpose** `HOME` is left alone, because pi's bash tool must
+  keep the user's git config and SSH setup; and `host_login::detect` still reads
+  the host agent directory — that is the credential source, not our state.
+- **escape hatch** none needed: naming `home` on a runtime instance still wins
+  (it is applied after the credential environment).
+
+### K5 — Release bundles carry the kernel Pi runtime
+
+- **files** `scripts/kernel-pi.mjs` *(new)*, `scripts/package-web.mjs`,
+  `scripts/package-macos.mjs`, `pi-kernel/scripts/pi-node.sh` *(new)*,
+  `pi-kernel/scripts/pi-sync.sh` (launcher resolves a relative `node-path`)
+- **kind** new + edit
+- **what** both packaging paths copy `pi-kernel/pi-home` into the bundle
+  (web: next to `bin/muteki-server`; macOS: at the app root, so the server's
+  ancestor walk reaches it), with only the release `install/current-version`
+  points at. The web bundle's `release.json` records the kernel version and
+  size. When
+  `pi-home/node-path` points inside `pi-home` the Node runtime travels too and
+  the recorded path is rewritten to the relative form the launcher resolves
+  against the kernel home; `pi-node.sh` is what provisions that runtime
+  (`--use <dir>` or `--fetch`).
+- **why** without this a release is a server that answers
+  `runtime.kernel_missing` on every turn: the runtime used to be provisioned
+  only in a source checkout. A missing `pi-home` now fails packaging instead of
+  silently producing a bundle that cannot run (`MUTEKI_ALLOW_MISSING_KERNEL_PI=1`
+  opts out for deliberately unprovisioned development builds).
+- **not covered** the container worker image still installs pi from npm
+  (`docker/worker/engines.json`, pinned to the same version). It is a separate
+  deployable with its own isolation boundary; switching it to the vendored build
+  is a later change, and `release.json`/`BUILD_INFO.json` keep the two
+  traceable.
 
 ---
 
