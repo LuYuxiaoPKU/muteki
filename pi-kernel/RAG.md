@@ -1,16 +1,18 @@
-# A built-in RAG knowledge base for the kernel agent — feasibility
+# A built-in RAG knowledge base for the kernel agent
 
-This is an assessment, not a decision: what a built-in retrieval layer would
-actually buy this build, what it costs, and which parts can be verified today.
-The measurements below were taken on this checkout with the kernel's own node
-(`pi-home/node`) — see `scripts/rag-probe.mjs` and `compat/rag-demo.ts`.
+This is the assessment behind the retrieval layer that now ships with the
+kernel, and the record of what was built. The measurements were taken on this
+checkout with the kernel's own node (`pi-home/node`) — see
+`scripts/rag-probe.mjs`, `compat/rag-demo.ts`, and the implementation under
+`rag/`.
 
-**Verdict.** Feasible and cheap for lexical retrieval over local corpora: no new
+**Verdict.** Lexical retrieval over local corpora is cheap and enough: no new
 service, no network, no dependency, one extension file. Embedding-based
 retrieval is *not* available in this deployment (the configured gateway has no
-embeddings route) and is not needed for the corpora that matter most. Ship
-phase 1; treat phase 2 (session memory) as a separate opt-in; defer phase 3
-(vectors) until a golden-set evaluation says lexical retrieval is insufficient.
+embeddings route) and is not needed for the corpora that matter most. Phase 1 is
+implemented — `knowledge_search` over the whole project, loaded by the launcher
+for every run; phase 2 (session memory) stays a separate opt-in; phase 3
+(vectors) waits for an evaluation that asks for it.
 
 ## 1. What the agent can already reach
 
@@ -27,6 +29,10 @@ So the current situation is "everything is on disk and nothing is ranked". An
 agent looking for `MUTEKI_PI_BIN` must guess which tree to grep; an agent
 looking for an HTTP smuggling payload must guess a filename inside a repository
 with tens of thousands of files.
+
+This build now ships `knowledge_search` over the project's own files (§4), which
+turns the first two rows into ranked answers; the table records what reached the
+agent before it existed.
 
 ## 2. Extension points that already exist
 
@@ -67,7 +73,15 @@ Measured with `pi-kernel/scripts/rag-probe.mjs` (heading-aware chunks of ~1.2 KB
 | Corpus | Files | Chunks | Index size | Build time | Query |
 |---|---|---|---|---|---|
 | This repo's markdown | 100 | 1,451 | 1.5 MB | 0.1–0.5 s | ~1 ms |
-| 74 MB synthetic copy of it (scaling probe) | 4,380 | 78,720 | 137 MB (1.94× text) | 5.0 s | ~31 ms |
+| **This repo, whole project** (`rag/build-index.mjs`) | **3,508** | **52,932** | **107 MB** | **2.7 s** | — |
+| Same corpus, trigram tokenizer (for CJK) | 3,508 | 52,932 | 301 MB | 16 s | — |
+| 74 MB synthetic markdown corpus (scaling probe) | 4,380 | 78,720 | 137 MB (1.94× text) | 5.0 s | ~31 ms |
+
+The whole-project index is what the build uses: 108 MB for a repository with
+vendored dependencies included, built in under three seconds, so building it on
+install — or rebuilding it after a pull — costs less than a compile. The trigram
+row is why the index does not use trigram: splitting CJK runs into one token per
+character gets the same multilingual behaviour at a third of the size.
 
 That is small enough to build at image/package time and to keep in memory page
 cache at query time. The project already uses this technique elsewhere:
@@ -89,41 +103,49 @@ index (trigram tokenizer) over HTTP traffic.
 - Keep the door open cheaply: put a `vector BLOB` column and a `model` row in the
   index schema from day one, so phase 3 is an additive migration, not a rewrite.
 
-## 4. Shape of the change (phase 1)
+## 4. What is implemented (phase 1)
 
 ```
-pi-kernel/extras/extensions/knowledge-search.ts   # the extension (shipped with the kernel)
-pi-kernel/extras/rag-build.mjs                    # corpus → index builder
-<state>/pi-agent/<scope>/rag/<corpus>.sqlite3     # index at runtime (0700, kernel-owned)
-/opt/pi-kernel/pi-home/extras/...                 # same files in the worker image
+pi-kernel/rag/knowledge-search.ts    # the pi extension: registers knowledge_search
+pi-kernel/rag/build-index.mjs        # corpus -> FTS5 index (node only, no deps)
+pi-kernel/rag/install.sh             # one command: build/refresh the index
+pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
+<release>/extras/rag/                # both files travel inside every release
 ```
 
-- **Shipping.** `pi-build.sh` already assembles the release tree and the worker
-  image copies `pi-home` wholesale; adding `extras/` to the release makes the
-  extension travel with the runtime in both deployments, with one copy in the
-  source tree. The server passes
-  `--extension <pi-home>/extras/extensions/knowledge-search.ts`; the worker adds
-  the same path to `MUTEKI_PI_EXTRA_EXTENSIONS`.
-- **Corpora and their builders.**
-  1. `docs` — repo markdown + `crates/server/assets/skills`; built at package
-     time, shipped inside the bundle.
-  2. `worker` — the `knowledge` stage builds it right after the corpora are
-     fetched (`KNOWLEDGE_INDEX.txt` becomes a by-product) and ships
-     `/home/kali/knowledge/knowledge.sqlite3`, opened read-only.
-  3. `sessions` — phase 2, incremental, per project scope.
-- **Tool.** One tool, `knowledge_search(query, corpus?, limit?)`, returning
-  `path:line (heading)` lines plus a bounded snippet. `limit` defaults to 5, is
-  capped at 10, and snippets are truncated — the tool's whole point is to bound
-  the context cost, so it must not be able to return a file. A second, tiny
-  `knowledge_corpora()` is optional; cheaper is to list the corpus names in the
-  tool description.
-- **Staleness.** Each index carries a manifest row: builder version, corpus
-  roots, per-file `(mtime, size, sha256)` for small corpora or a single tree hash
-  for the image-baked ones. A mismatch rebuilds; a read-only index never
-  rebuilds, it reports `knowledge.stale` instead.
-- **Failure behaviour.** Missing index, unreadable file, malformed query: the
-  tool returns a short error string and the turn continues. It must never be a
-  reason a run dies.
+- **Corpus: the whole project, decided by git.** `build-index.mjs` indexes
+  `git ls-files --cached --others --exclude-standard`, so tracked files plus
+  untracked-but-not-ignored ones are in, and `.gitignore` is the single answer to
+  what is never indexed (secrets, build output, `pi-home`, `.state`). On this
+  checkout: 3,508 files, 52,932 chunks, 107 MB index, 2.7 s to build. Binary
+  files, files over 1.2 MB and lockfiles are listed as skipped.
+- **One index, both languages.** CJK runs are indexed one token per character and
+  re-joined for display, so `内核 隔离 目录` ranks correctly without a second
+  trigram index (measured: 3.0x the size, 6x the build time).
+- **Ranking.** `bm25` with the path weighted 2x and headings 4x, so a filename
+  or a section title outranks a passing mention in a body.
+- **Tool.** `knowledge_search(query, path_prefix?, limit?)` returns at most 12
+  hits (default 6) inside a 3,000-character budget, each as
+  `<<<knowledge path:line (heading)>>>` plus a snippet — it cannot return a file,
+  which is the point of the budget.
+- **Built-in, not configured.** `pi-build.sh` copies `pi-kernel/rag/` into the
+  release as `extras/rag/`; the launcher (`pi-sync.sh`) passes
+  `--extension <release>/extras/rag/knowledge-search.ts` to every run except
+  `--version`/`--help`/`--export`/`--list-models`, and exports
+  `PI_KERNEL_RAG_INDEX`. Nothing else has to know it exists: server chat, a
+  worker container and a plain CLI all get the tool.
+- **Lazy and failure-tolerant.** The extension compiles at startup and opens the
+  database on the first tool call. A missing index is a sentence in the tool
+  result; `PI_KERNEL_RAG_AUTOBUILD=1` lets it build one for the current working
+  directory (useful inside a container), and `PI_KERNEL_RAG_OFF=1` turns the
+  whole thing off at the launcher.
+- **Staleness is reported, not hidden.** The index stores the HEAD it was built
+  at; when the tree has moved on, results still come back with a note naming both
+  commits, and `install.sh` (with `--if-stale`) is what refreshes it.
+- **Packaged bundles** carry the extension but not the index: bundling ~100 MB of
+  index for a repository the user does not have would be waste. There the tool
+  reports that no index exists, and `PI_KERNEL_RAG_AUTOBUILD=1` builds one for
+  whatever project the session is in.
 
 ## 5. Security
 
@@ -166,33 +188,41 @@ half of them paraphrase-style and half literal) is enough: measure hit@5 and
 the literal half — it will be. Phase 3 is justified only if the paraphrase half
 stays below ~0.5.
 
-## 8. Recommendation
+## 8. Status and what is left
 
-1. **Phase 1 — yes, now.** Static corpora (docs, skills, worker knowledge),
-   FTS5, one extension, ~400–700 lines of TypeScript plus a build step and the
-   `--extension` plumbing in two places. Days, not weeks, and it removes the
-   worst of the "guess which tree to grep" behaviour.
+1. **Phase 1 — shipped.** Static corpus (the whole project), FTS5, one extension,
+   built in. Deploying it on another machine is `git clone` + one command:
+   `pi-kernel/rag/install.sh` builds the index with the kernel's node; if the
+   kernel itself is not built yet, it runs `pi-kernel/scripts/pi-build.sh` first.
+   `verify-single-engine.sh` asserts the extension and its wiring stay present.
 2. **Phase 2 — later, opt-in.** Session memory is genuinely useful for a long
    project and genuinely dangerous (it makes every past mistake retrievable and
-   quotable). It needs per-scope isolation, an explicit retention rule, and a
-   way to forget.
+   quotable). It needs per-scope isolation, an explicit retention rule, and a way
+   to forget.
 3. **Phase 3 — not now.** Vectors without an embedding endpoint means shipping a
-   model. Do it when the evaluation asks for it, with the schema already shaped
-   for it.
+   model. Do it when an evaluation asks for it, with the schema already shaped
+   for it (one `vector` column and a `model` row are additive).
 
 ## 9. Reproducing the measurements
 
 ```bash
-# index this checkout and time queries (kernel node, no dependencies)
+# build (or refresh) the index this build actually uses
+pi-kernel/rag/install.sh
+pi-kernel/rag/install.sh --check          # is it current with HEAD?
+pi-kernel/rag/install.sh --force          # rebuild unconditionally
+
+# measure a corpus standalone (kernel node, no dependencies)
 pi-kernel/pi-home/node/bin/node pi-kernel/scripts/rag-probe.mjs .
 
-# one real turn: build an index, then let the model call the demo tool
-pi-kernel/pi-home/node/bin/node pi-kernel/scripts/rag-probe.mjs . /tmp/rag-demo/knowledge.sqlite
+# one real turn through the launcher, with extension discovery switched off:
+# the built-in tool must still be there
 pi-kernel/pi-home/bin/pi -p --provider <p> --model <m> \
-  --extension pi-kernel/compat/rag-demo.ts --no-extensions --no-mcp --no-skills \
-  'Use knowledge_search for "kernel runtime resolution MUTEKI_PI_BIN" and report the top hit.'
+  --no-extensions --no-mcp --no-skills --no-context-files \
+  'Use knowledge_search for "runtime.kernel_missing" and report the top hit.'
 ```
 
-The demo turn returned `pi-kernel/MANIFEST.md:82`, the same top hit the probe
-ranks — the extension loaded under `--no-extensions`, imported `node:sqlite`,
-opened the index read-only, and the model consumed the snippet.
+The last command returned `crates/server/src/agent_runtime/binaries.rs:478` on
+this checkout, and a Chinese query with a path prefix (`内核 隔离 目录`,
+`--path_prefix pi-kernel`) returned `pi-kernel/PLAN.md:1` — the extension loaded
+under `--no-extensions`, opened the index read-only, and the model consumed the
+snippet.

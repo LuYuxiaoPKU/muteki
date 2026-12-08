@@ -103,10 +103,18 @@ else
 fi
 
 # 5. The kernel assets are in place.
-for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/build/package.json pi-kernel/deletions.txt; do
+for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/install.sh; do
   [ -e "$repo/$file" ] || bad "missing kernel asset: $file"
 done
 [ -f "$list" ] && ok "kernel assets present"
+
+# 5b. The built-in retrieval is wired by the launcher, not by a caller.
+if grep -q 'pi_rag_ext=' "$repo/pi-kernel/scripts/pi-sync.sh" 2>/dev/null \
+  && grep -q 'stage/extras/rag' "$repo/pi-kernel/scripts/pi-build.sh" 2>/dev/null; then
+  ok "built-in retrieval ships in the release and loads from the launcher"
+else
+  bad "the knowledge extension is not wired into the release/launcher"
+fi
 
 # 6. The vendored Pi source is unmodified and still at the pinned commit.
 vendor=$repo/vendor/upstream-pi

@@ -169,6 +169,11 @@ main() {
   done
   ln -sf ../@earendil-works/pi-coding-agent/dist/bundle/cli.js "$stage/node_modules/.bin/pi"
   chmod +x "$stage/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+  # Kernel extras travel with the release, not with pi-home: a packaged bundle
+  # copies a release, and the launcher looks for them beside the version it runs
+  # (pi-kernel/RAG.md).
+  mkdir -p "$stage/extras/rag"
+  cp "$root/pi-kernel/rag/build-index.mjs" "$root/pi-kernel/rag/knowledge-search.ts" "$stage/extras/rag/"
 
   built=$("$node_bin/node" "$stage/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version 2>&1) || {
     printf 'pi-build: the built bundle does not run:\n%s\n' "$built" >&2

@@ -201,10 +201,35 @@ back after a merge.
   the build context (which stays `docker/worker/`). `release-images.yml` runs the
   same staging step.
 
+### K6 — The kernel agent has built-in retrieval over the project
+
+- **files** `pi-kernel/rag/knowledge-search.ts` *(new)*,
+  `pi-kernel/rag/build-index.mjs` *(new)*, `pi-kernel/rag/install.sh` *(new)*,
+  `pi-kernel/scripts/pi-build.sh` (copies `extras/rag` into the release),
+  `pi-kernel/scripts/pi-sync.sh` (the launcher loads it),
+  `scripts/stage_worker_pi_source.sh` (stages it for the image build)
+- **kind** new + edit
+- **what** every release carries a pi extension under `extras/rag/` that
+  registers one tool, `knowledge_search`, over an FTS5 index of the project's own
+  files (git-tracked plus untracked-but-not-ignored, so `.gitignore` decides what
+  is never indexed). `install.sh` builds the index into
+  `pi-home/rag/index.sqlite` with the kernel's node — no service, no network, no
+  dependency. The launcher passes
+  `--extension <release>/extras/rag/knowledge-search.ts` to every run except
+  `--version`/`--help`/`--export`/`--list-models` and exports
+  `PI_KERNEL_RAG_INDEX`; explicit extension paths survive `--no-extensions`, so a
+  restricted run keeps the retrieval tool and drops everything else.
+- **why** the agent could always *reach* the project and never *rank* it. Making
+  it built-in means no caller passes a flag and no configuration file exists: a
+  fresh clone is `git clone` + `pi-kernel/rag/install.sh`, and the desktop and
+  worker bundles inherit it because the extension travels inside the release.
+- **off switch** `PI_KERNEL_RAG_OFF=1` (launcher) or `PI_KERNEL_RAG_AUTOBUILD=1`
+  to let a container build an index for its own workspace. A missing index is a
+  message in the tool result, never a failed turn.
+
 ---
 
 ## X · Deletions
-
 The machine-readable list is `pi-kernel/deletions.txt`; `scripts/replay-deletions.sh`
 re-applies it after `git merge upstream/main`. Each group below says what it was
 and why nothing in a pi-only build can reach it.

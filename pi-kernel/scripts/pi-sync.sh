@@ -109,6 +109,23 @@ if [ -z "${PI_SKIP_VERSION_CHECK:-}" ]; then
   PI_SKIP_VERSION_CHECK=1
   export PI_SKIP_VERSION_CHECK
 fi
+# Built-in retrieval (pi-kernel/RAG.md): the release carries the knowledge
+# extension, so every pi this launcher starts — server chat, worker, plain CLI —
+# has the tool without a caller having to pass a flag. Explicit `--extension`
+# paths survive `--no-extensions`, so a caller can still restrict everything else.
+pi_rag_ext=$pi_kernel_home/install/releases/$pi_current_version/extras/rag/knowledge-search.ts
+if [ -z "${PI_KERNEL_RAG_OFF:-}" ] && [ -f "$pi_rag_ext" ]; then
+  if [ -z "${PI_KERNEL_RAG_INDEX:-}" ] && [ -w "$pi_kernel_home" ]; then
+    PI_KERNEL_RAG_INDEX=$pi_kernel_home/rag/index.sqlite
+    export PI_KERNEL_RAG_INDEX
+  fi
+  # Modes that print and exit never call a tool; loading an extension for them
+  # would only slow startup down.
+  case " $* " in
+    *" --version "*|*" -v "*|*" --help "*|*" -h "*|*" --export "*|*" --list-models "*) ;;
+    *) set -- --extension "$pi_rag_ext" "$@" ;;
+  esac
+fi
 exec "$pi_release_bin" "$@"
 LAUNCHER
   chmod +x "$home_dir/bin/pi"
