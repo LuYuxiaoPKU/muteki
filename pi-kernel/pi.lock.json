@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "comment": "Pinned Pi runtime for the muteki-pi kernel. Bump `version`, run pi-kernel/scripts/pi-sync.sh, then pi-kernel/compat/probe.sh. See UPSTREAM.md.",
+  "package": "@earendil-works/pi-coding-agent",
+  "version": "1.7.0",
+  "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.7.0.tgz",
+  "license": "MIT",
+  "node_engine": ">=22.19.0",
+  "transport": {
+    "argv": ["--mode", "rpc"],
+    "framing": "jsonl-lf",
+    "note": "Persistent child process; one JSON record per line on stdin/stdout."
+  },
+  "wire": {
+    "request": "{\"id\": <string>, \"type\": <command>, ...args}",
+    "response": "{\"id\": <same>, \"type\": \"response\", \"command\": <command>, \"success\": <bool>, \"data\"?: {...}, \"error\"?: <string>} ",
+    "error_contract": "The adapter reads `success`; a false response carries a human-readable `error` string. Unknown commands answer success=false with \"Unknown command: <name>\"."
+  },
+  "required_state_fields": ["model", "thinkingLevel"],
+  "required_reads": {
+    "get_state": [],
+    "get_available_models": ["data/models"],
+    "get_commands": ["data/commands"],
+    "get_entries": ["data/entries"],
+    "get_fork_messages": ["data/messages"]
+  },
+  "required_mutations": ["set_model", "set_thinking_level", "set_editor_text", "prompt", "steer", "abort", "compact", "fork"],
+  "required_events": [
+    "agent_start",
+    "agent_settled",
+    "message_start",
+    "message_update",
+    "message_end",
+    "auto_retry_start",
+    "auto_retry_end",
+    "compaction_start",
+    "compaction_end",
+    "extension_ui_request"
+  ],
+  "model_entry_fields": ["id", "provider"],
+  "managed_install": {
+    "layout": "releases-v1",
+    "current_version_file": "install/current-version",
+    "release_bin": "install/releases/<version>/node_modules/.bin/pi",
+    "home_env": "PI_CODING_AGENT_DIR"
+  }
+}

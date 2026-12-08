@@ -236,45 +236,34 @@ impl EngineDescriptor {
 
 fn overlay(_descriptor: &mut Value) {}
 
+/// The single allowed engine, and the only adapter id this build can resolve.
+///
+/// `pi-kernel/MANIFEST.md` records why this table is one line long: the pi-only
+/// build keeps the descriptor surface minimal so that `git merge upstream/main`
+/// stays cheap and `scripts/verify-single-engine.sh` has something to assert.
+pub const KERNEL_ENGINE: &str = "pi";
+pub const KERNEL_ADAPTER: &str = "pi.rpc";
+
 fn native(adapter_id: &str) -> Option<NativeTransport> {
-    use NativeTransport::{Acp, Custom, Provider};
+    use NativeTransport::Provider;
     Some(match adapter_id {
-        "codex.app_server" => Provider(ProviderKind::Codex),
-        "claude.sdk" => Provider(ProviderKind::ClaudeCode),
-        "cursor.sdk" => Custom(CustomTransport::CursorSdk),
-        "cursor.acp" => Acp { agent_id: "cursor", args: &["acp"] },
-        "grok.acp" => Provider(ProviderKind::Grok),
-        "opencode.server" => Custom(CustomTransport::OpenCodeV2),
         "pi.rpc" => Provider(ProviderKind::Pi),
-        "kimi.acp" => Acp { agent_id: "kimi", args: &["acp"] },
-        "kimi.local_server" => Custom(CustomTransport::KimiLocalServer),
-        "omp.acp" => Acp { agent_id: "omp", args: &["acp"] },
-        "omp.rpc_v2" => Custom(CustomTransport::OmpRpcV2),
-        "agy.acp" => Acp { agent_id: "agy", args: &["acp", "--process-per-session"] },
-        "devin.acp" => Acp { agent_id: "devin", args: &["acp"] },
-        "droid.rpc" => Custom(CustomTransport::DroidRpc),
-        "droid.acp" => Acp { agent_id: "droid", args: &["exec", "--output-format", "acp"] },
         _ => return None,
     })
 }
 
 fn binary(engine: &str) -> BinarySpec {
-    let (basename, env_override, known_good): (&'static str, &'static str, &'static [&'static str]) =
-        match engine {
-            "codex" => ("codex", "MUTEKI_CODEX_BIN", &["~/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"]),
-            "claude" => ("claude", "MUTEKI_CLAUDE_BIN", &["~/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]),
-            "cursor" => ("cursor-agent", "MUTEKI_CURSOR_BIN", &["~/.local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent", "/usr/local/bin/cursor-agent"]),
-            "grok" => ("grok", "MUTEKI_GROK_BIN", &["~/.grok/bin/grok", "~/.local/bin/grok", "/opt/homebrew/bin/grok", "/usr/local/bin/grok"]),
-            "opencode" => ("opencode", "MUTEKI_OPENCODE_BIN", &["~/.local/bin/opencode", "/opt/homebrew/bin/opencode", "/usr/local/bin/opencode"]),
-            "pi" => ("pi", "MUTEKI_PI_BIN", &["~/.local/bin/pi", "/opt/homebrew/bin/pi", "/usr/local/bin/pi"]),
-            "kimi" => ("kimi", "MUTEKI_KIMI_BIN", &["~/.kimi-code/bin/kimi", "~/.local/bin/kimi", "/opt/homebrew/bin/kimi", "/usr/local/bin/kimi"]),
-            "omp" => ("omp", "MUTEKI_OMP_BIN", &["~/.bun/bin/omp", "~/.local/bin/omp", "/opt/homebrew/bin/omp", "/usr/local/bin/omp"]),
-            "agy" => ("agy", "MUTEKI_AGY_BIN", &["~/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
-            "devin" => ("devin", "MUTEKI_DEVIN_BIN", &["~/.local/bin/devin", "/opt/homebrew/bin/devin", "/usr/local/bin/devin"]),
-            "droid" => ("droid", "MUTEKI_DROID_BIN", &["~/.local/bin/droid", "/usr/local/bin/droid", "/opt/homebrew/bin/droid"]),
-            other => panic!("engine {other} has no binary resolution"),
-        };
-    BinarySpec { basename, env_override, known_good }
+    // One engine, one binary. `agent_runtime::binaries::resolve` prepends the
+    // kernel-owned runtime (`pi-kernel/pi-home/bin/pi`) before these fallbacks,
+    // so a provisioned checkout never depends on a global `pi` install.
+    match engine {
+        KERNEL_ENGINE => BinarySpec {
+            basename: "pi",
+            env_override: "MUTEKI_PI_BIN",
+            known_good: &["~/.local/bin/pi", "/opt/homebrew/bin/pi", "/usr/local/bin/pi"],
+        },
+        other => panic!("engine {other} has no binary resolution: this build runs pi only"),
+    }
 }
 
 fn load() -> Vec<EngineDescriptor> {
@@ -370,58 +359,72 @@ mod tests {
         assert!(found.is_empty(), "unexpected descriptor overlays: {found:?}");
     }
 
+    /// The pi-only guard.
+    ///
+    /// This is the tripwire for `git merge upstream/main`: if an upstream merge
+    /// ever reintroduces another engine into the catalog, this test fails loudly
+    /// instead of the build silently regaining a second entry point. See
+    /// `pi-kernel/MANIFEST.md` (G1) and `pi-kernel/scripts/verify-single-engine.sh`.
     #[test]
-    fn every_engine_resolves_its_default_adapter() {
-        for descriptor in all() {
-            let default = descriptor.default_adapter();
-            assert_eq!(default.adapter_id, descriptor.identity.default_adapter_id);
-            let expected = if default.adapter_id == descriptor.identity.cli_adapter_id { "cli" } else { "default" };
-            assert_eq!(default.role, expected, "{}", descriptor.engine());
-        }
-        assert_eq!(find("droid").unwrap().default_adapter().adapter_id, "droid.rpc");
+    fn the_catalog_declares_exactly_one_engine() {
+        assert_eq!(engine_ids(), vec![KERNEL_ENGINE], "this build runs pi only");
     }
 
     #[test]
-    fn legacy_adapter_aliases_resolve() {
-        let (engine, adapter) = for_adapter("claude.agent_sdk").expect("alias resolves");
-        assert_eq!(engine.engine(), "claude");
-        assert_eq!(adapter.adapter_id, "claude.sdk");
-        let (engine, adapter) = for_adapter("omp.rpc").expect("alias resolves");
-        assert_eq!(engine.engine(), "omp");
-        assert_eq!(adapter.adapter_id, "omp.rpc_v2");
+    fn every_engine_resolves_its_default_adapter() {
+        let descriptor = find(KERNEL_ENGINE).expect("pi is declared");
+        let default = descriptor.default_adapter();
+        assert_eq!(default.adapter_id, descriptor.identity.default_adapter_id);
+        assert_eq!(default.adapter_id, KERNEL_ADAPTER);
+        assert_eq!(default.role, "default");
     }
 
     #[test]
     fn a_bare_engine_id_selects_the_default_adapter() {
-        let (engine, adapter) = for_adapter("codex").expect("engine resolves");
-        assert_eq!(engine.engine(), "codex");
-        assert_eq!(adapter.adapter_id, "codex.app_server");
+        let (engine, adapter) = for_adapter(KERNEL_ENGINE).expect("engine resolves");
+        assert_eq!(engine.engine(), KERNEL_ENGINE);
+        assert_eq!(adapter.adapter_id, KERNEL_ADAPTER);
         assert!(for_adapter("").is_none());
     }
 
     #[test]
-    fn conversation_engines_declare_a_transport() {
-        for engine in ["codex", "claude", "cursor", "grok", "opencode", "pi", "kimi", "omp", "devin", "droid"] {
-            let descriptor = find(engine).expect("declared engine");
-            assert!(
-                descriptor.default_adapter().native.is_some(),
-                "{engine} must declare a session transport"
-            );
-        }
-        assert!(find("zcode").is_none());
-        assert!(for_adapter("cli.zcode").is_none());
+    fn the_only_adapter_declares_the_internal_pi_transport() {
+        let descriptor = find(KERNEL_ENGINE).expect("pi is declared");
+        assert_eq!(
+            descriptor.default_adapter().native,
+            Some(NativeTransport::Provider(ProviderKind::Pi))
+        );
     }
 
     #[test]
-    fn cli_compatibility_variants_are_declared_but_not_native_sessions() {
-        for adapter_id in ["cli.codex", "cli.droid"] {
-            let (_, adapter) = for_adapter(adapter_id).expect("declared adapter");
-            assert!(adapter.native.is_none(), "{adapter_id} must not claim a native session transport");
+    fn removed_engines_no_longer_resolve() {
+        for engine in [
+            "codex", "claude", "cursor", "grok", "opencode", "kimi", "omp", "devin", "droid", "agy",
+        ] {
+            assert!(find(engine).is_none(), "{engine} must not be declared");
+            assert!(!engine_ids().contains(&engine));
         }
-        for adapter_id in ["kimi.local_server", "omp.rpc_v2", "droid.rpc", "droid.acp"] {
-            let (_, adapter) = for_adapter(adapter_id).expect("declared adapter");
-            assert!(adapter.native.is_some(), "{adapter_id} must have a native transport");
+        for adapter_id in [
+            "codex.app_server",
+            "claude.sdk",
+            "cursor.sdk",
+            "cursor.acp",
+            "grok.acp",
+            "opencode.server",
+            "kimi.acp",
+            "kimi.local_server",
+            "omp.acp",
+            "omp.rpc_v2",
+            "devin.acp",
+            "droid.rpc",
+            "droid.acp",
+            "agy.acp",
+        ] {
+            assert!(for_adapter(adapter_id).is_none(), "{adapter_id} must not resolve");
+            assert!(native(adapter_id).is_none(), "{adapter_id} must have no transport");
         }
+        assert!(find("zcode").is_none());
+        assert!(for_adapter("cli.zcode").is_none());
     }
 
     #[test]
@@ -432,6 +435,13 @@ mod tests {
             .filter(|adapter| adapter.native.is_some())
             .map(|adapter| adapter.adapter_id.as_str())
             .collect();
-        assert_eq!(declared.len(), 14, "{declared:?}");
+        assert_eq!(declared, vec![KERNEL_ADAPTER], "{declared:?}");
+    }
+
+    #[test]
+    fn the_kernel_engine_resolves_the_pi_binary() {
+        let spec = binary(KERNEL_ENGINE);
+        assert_eq!(spec.basename, "pi");
+        assert_eq!(spec.env_override, "MUTEKI_PI_BIN");
     }
 }

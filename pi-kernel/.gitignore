@@ -1,0 +1,6 @@
+# Provisioned pi runtime (created by scripts/pi-sync.sh, never committed).
+pi-home/
+
+# Local-only test credentials. Never commit.
+.env.local
+*.local.json

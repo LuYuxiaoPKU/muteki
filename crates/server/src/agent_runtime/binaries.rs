@@ -2,9 +2,15 @@
 //!
 //! A GUI process inherits a short `PATH`, and some engines are distributed as
 //! repackages that die before parsing argv, so a PATH hit alone is not enough.
-//! Resolution is: an explicit override, then the operator's `MUTEKI_<ENGINE>_BIN`
-//! variable, then first-party install locations, then every `PATH` hit in order.
-//! Candidates past the explicit override must answer `--version` successfully.
+//! Resolution is: an explicit override, then — for the kernel engine only — the
+//! kernel-owned runtime (`pi-kernel/pi-home`), then the operator's
+//! `MUTEKI_<ENGINE>_BIN` variable, then first-party install locations, then every
+//! `PATH` hit in order. Candidates past the explicit override must answer
+//! `--version` successfully.
+//!
+//! The kernel step is what makes "integration only points at the internal pi"
+//! true rather than aspirational: a provisioned `pi-kernel/pi-home` wins over
+//! whatever `pi` the machine happens to have installed.
 
 use super::{RuntimeError, descriptors::EngineDescriptor};
 use std::{
@@ -25,7 +31,7 @@ const RUNNABLE_TTL: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub path: PathBuf,
-    /// `override`, `env`, `known-good`, `nvm` or `path`.
+    /// `override`, `kernel`, `env`, `known-good`, `nvm` or `path`.
     pub source: &'static str,
 }
 
@@ -256,6 +262,69 @@ async fn runs(path: &Path) -> bool {
     result
 }
 
+/// The kernel-owned Pi runtime, provisioned by `pi-kernel/scripts/pi-sync.sh`.
+///
+/// Pi is this build's only engine, so the integration surface points at a runtime
+/// the repository owns — not at whatever `pi` the machine happens to have. The
+/// managed layout under `pi-kernel/pi-home` is self-describing: its launcher
+/// resolves Node from `pi-home/node-path`, so a host without a global `pi` (or
+/// without `node` on `PATH`) still runs.
+///
+/// Discovery order:
+/// 1. `MUTEKI_PI_KERNEL_HOME` — a `pi-kernel/` directory, or a `pi-home/` directly,
+/// 2. ancestors of the running executable (packaged/installed layouts),
+/// 3. ancestors of the working directory (a source checkout).
+///
+/// `MUTEKI_PI_KERNEL_OFF=1` skips the whole step, for deliberately debugging a
+/// foreign `pi`. Nothing else can make this build ignore its own kernel.
+pub fn kernel_pi() -> Option<PathBuf> {
+    if crate::shell_env::var("MUTEKI_PI_KERNEL_OFF")
+        .is_some_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0"
+        })
+    {
+        return None;
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(value) = crate::shell_env::var("MUTEKI_PI_KERNEL_HOME") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            roots.push(expand_home(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(ancestors(&exe));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.extend(ancestors(&cwd));
+    }
+
+    for root in roots {
+        // `root` may be the repo root, the `pi-kernel/` dir, or `pi-home` itself.
+        for candidate in [
+            root.join("pi-kernel").join("pi-home").join("bin").join("pi"),
+            root.join("pi-home").join("bin").join("pi"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// `path` itself and then every parent directory, nearest first.
+fn ancestors(path: &Path) -> Vec<PathBuf> {
+    let start = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    start.ancestors().map(Path::to_path_buf).collect()
+}
+
 /// Resolve the binary that runs `descriptor`'s engine.
 ///
 /// `explicit` is a path configured for one runtime instance and is trusted as
@@ -269,6 +338,16 @@ pub async fn resolve(
             path: path.to_path_buf(),
             source: "override",
         });
+    }
+    if descriptor.identity.engine == super::descriptors::KERNEL_ENGINE {
+        if let Some(path) = kernel_pi() {
+            if !looks_bad(&path) && runs(&path).await {
+                return Ok(Resolved {
+                    path,
+                    source: "kernel",
+                });
+            }
+        }
     }
     let spec = descriptor.binary;
     if let Some(value) = crate::shell_env::var(spec.env_override) {
