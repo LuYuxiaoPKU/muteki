@@ -65,7 +65,7 @@ pub const BASELINE_SPECS: &[BaselineSpec] = &[
     BaselineSpec {
         engine: "pi",
         display_name: "Pi",
-        upgrade_command: "pi-kernel/scripts/pi-sync.sh 1.7.0",
+        upgrade_command: "pi-kernel/scripts/pi-sync.sh 1.8.0",
         alt_upgrade_command: "npm install -g @earendil-works/pi-coding-agent@latest",
         upgrade_note: "本构建的内核 Pi 由仓库自带运行时提供：改 `pi-kernel/pi.lock.json` 的版本后执行 `pi-kernel/scripts/pi-sync.sh`，再用 `pi-kernel/compat/probe.sh` 验证协议兼容性。",
         container_upgrade_note: "容器模式请更新 muteki-worker 镜像中的 Pi 版本，或切换为「本机直跑」。",

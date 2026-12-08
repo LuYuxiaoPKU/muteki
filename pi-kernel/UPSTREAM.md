@@ -112,7 +112,7 @@ pi-kernel/compat/probe.sh
 ### Rolling back
 
 ```bash
-pi-kernel/scripts/pi-sync.sh 1.7.0      # the launcher switches atomically
+pi-kernel/scripts/pi-sync.sh <previous-version>   # the launcher switches atomically
 ```
 
 `pi-home/install/releases/<version>` keeps every provisioned version side by

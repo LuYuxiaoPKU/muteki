@@ -2,8 +2,8 @@
   "schema_version": 2,
   "comment": "Pinned Pi runtime for the muteki-pi kernel. Bump `version`, run pi-kernel/scripts/pi-sync.sh, then pi-kernel/compat/probe.sh. See UPSTREAM.md.",
   "package": "@earendil-works/pi-coding-agent",
-  "version": "1.7.0",
-  "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.7.0.tgz",
+  "version": "1.8.0",
+  "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.8.0.tgz",
   "license": "MIT",
   "node_engine": ">=22.19.0",
   "transport": {

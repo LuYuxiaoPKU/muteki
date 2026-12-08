@@ -2,7 +2,7 @@
   {
     "engine": "pi",
     "binary": "pi",
-    "version": "1.7.0",
+    "version": "1.8.0",
     "npm_package": "@earendil-works/pi-coding-agent"
   }
 ]
