@@ -75,6 +75,7 @@ Measured with `pi-kernel/scripts/rag-probe.mjs` (heading-aware chunks of ~1.2 KB
 | This repo's markdown | 100 | 1,451 | 1.5 MB | 0.1–0.5 s | ~1 ms |
 | **This repo, whole project** (`rag/build-index.mjs`) | **3,508** | **52,932** | **107 MB** | **2.7 s** | — |
 | Same corpus, trigram tokenizer (for CJK) | 3,508 | 52,932 | 301 MB | 16 s | — |
+| **CTF knowledge base** (`/home/luyx/ctf-kb`, minus `wordlists`) | **165,263** | **1,186,386** | **2.23 GB** | **81 s** | — |
 | 74 MB synthetic markdown corpus (scaling probe) | 4,380 | 78,720 | 137 MB (1.94× text) | 5.0 s | ~31 ms |
 
 The whole-project index is what the build uses: 108 MB for a repository with
@@ -117,8 +118,16 @@ pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
   `git ls-files --cached --others --exclude-standard`, so tracked files plus
   untracked-but-not-ignored ones are in, and `.gitignore` is the single answer to
   what is never indexed (secrets, build output, `pi-home`, `.state`). On this
-  checkout: 3,508 files, 52,932 chunks, 107 MB index, 2.7 s to build. Binary
+  checkout: 3,510 files, 52,962 chunks, 107 MB index, 2.4 s to build. Binary
   files, files over 1.2 MB and lockfiles are listed as skipped.
+- **More corpora, same tool.** `install.sh --corpus label=dir[:skip,…]` builds
+  one index per corpus, records it in `rag/corpora.tsv` (so a later run refreshes
+  it) and writes `rag/indexes.txt`, which the launcher turns into
+  `PI_KERNEL_RAG_INDEXES`. `knowledge_search` merges the corpora round-robin by
+  rank — bm25 scores are not comparable across indexes — tags every hit with its
+  corpus, and takes `corpus: "name"` to narrow a query. Corpus hits carry
+  absolute paths so they open directly; project hits stay relative to the
+  checkout.
 - **One index, both languages.** CJK runs are indexed one token per character and
   re-joined for display, so `内核 隔离 目录` ranks correctly without a second
   trigram index (measured: 3.0x the size, 6x the build time).
@@ -146,6 +155,28 @@ pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
   index for a repository the user does not have would be waste. There the tool
   reports that no index exists, and `PI_KERNEL_RAG_AUTOBUILD=1` builds one for
   whatever project the session is in.
+
+### The CTF knowledge base
+
+`/home/luyx/ctf-kb` is a 6.2 GB offline CTF corpus (vulndb, pwn, web, crypto,
+forensics, misc notes and cards, exploit collections). It is registered as a
+corpus rather than folded into the project index:
+
+```bash
+pi-kernel/rag/install.sh --corpus ctf-kb=/home/luyx/ctf-kb:wordlists
+```
+
+`wordlists` is skipped on purpose — 2.2 GB of brute-force lists is not reference
+material. What remains indexes to **165,263 files / 1,186,386 chunks / 2.23 GB
+in 81 s**, and stays a separate file: the project index does not pay for it, and
+either can be rebuilt alone. The tool answers `corpus: "ctf-kb"` from it, e.g.
+`ZipCrypto 明文攻击 bkcrack` → `/home/luyx/ctf-kb/misc/dsh/nullctf/ctf-skills/misc-forensics.md:259`,
+a card whose first line is exactly that attack.
+
+The Worker image takes the same path with a different corpus: its `knowledge`
+stage indexes the fetched knowledge trees into `/home/kali/knowledge/index.sqlite`
+and sets `PI_KERNEL_RAG_INDEX` to it (`WORKER_KNOWLEDGE_INDEX=0` disables the
+build).
 
 ## 5. Security
 
@@ -210,6 +241,7 @@ stays below ~0.5.
 pi-kernel/rag/install.sh
 pi-kernel/rag/install.sh --check          # is it current with HEAD?
 pi-kernel/rag/install.sh --force          # rebuild unconditionally
+pi-kernel/rag/install.sh --corpus ctf-kb=/home/luyx/ctf-kb:wordlists  # add a corpus
 
 # measure a corpus standalone (kernel node, no dependencies)
 pi-kernel/pi-home/node/bin/node pi-kernel/scripts/rag-probe.mjs .

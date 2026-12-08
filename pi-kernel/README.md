@@ -42,8 +42,11 @@ exists at `vendor/upstream-tcode/crates/agent/src/pi.rs`: a persistent
    turn "remove the other engines" into a script instead of a manual merge
    ritual.
 6. **Built-in retrieval** — every release carries a `knowledge_search` tool over
-   an FTS5 index of the whole project; the launcher loads it, so no caller passes
-   a flag (`MANIFEST.md` K6, `RAG.md`).
+   an FTS5 index of the whole project, plus one index per registered corpus; the
+   launcher loads it, so no caller passes a flag (`MANIFEST.md` K6, `RAG.md`).
+7. **Kernel-owned skills** — skills this build owns live in `pi-kernel/skills/`,
+   travel in the release and are loaded with an explicit `--skill`
+   (`MANIFEST.md` K7).
 
 ## Layout
 
@@ -56,6 +59,7 @@ pi-kernel/
 ├── RAG.md                feasibility: a built-in retrieval layer for the kernel agent
 ├── build/                build harness for the vendored source (our package.json)
 ├── rag/                  the knowledge index builder and the extension serving it
+├── skills/               kernel-owned skills loaded by the launcher (ctf-tools)
 ├── pi-home/              built Pi (gitignored, created by pi-vendor.sh + pi-build.sh)
 ├── scripts/
 │   ├── pi-vendor.sh             materialise/verify vendor/upstream-pi at the pin
@@ -84,7 +88,8 @@ pi-kernel/scripts/pi-vendor.sh               # (re)materialise vendor/upstream-p
 pi-kernel/scripts/pi-build.sh                # build that source into pi-home/ (npm ci + tsc + esbuild)
 pi-kernel/scripts/pi-sync.sh                 # same, via the default entry point; switch/registry fallbacks
 pi-kernel/scripts/pi-node.sh --use <dir>     # carry a Node runtime inside pi-home (for bundles)
-pi-kernel/rag/install.sh                     # build/refresh the project knowledge index
+pi-kernel/rag/install.sh                     # build/refresh the knowledge indexes
+pi-kernel/rag/install.sh --corpus ctf-kb=/home/luyx/ctf-kb:wordlists  # add a corpus
 pi-kernel/compat/probe.sh                    # is this Pi compatible with the adapter?
 pi-kernel/compat/smoke.sh                    # does the kernel pi complete a turn?
 pi-kernel/compat/e2e.py                      # does the server drive it end to end?

@@ -115,15 +115,36 @@ fi
 # paths survive `--no-extensions`, so a caller can still restrict everything else.
 pi_rag_ext=$pi_kernel_home/install/releases/$pi_current_version/extras/rag/knowledge-search.ts
 if [ -z "${PI_KERNEL_RAG_OFF:-}" ] && [ -f "$pi_rag_ext" ]; then
-  if [ -z "${PI_KERNEL_RAG_INDEX:-}" ] && [ -w "$pi_kernel_home" ]; then
-    PI_KERNEL_RAG_INDEX=$pi_kernel_home/rag/index.sqlite
-    export PI_KERNEL_RAG_INDEX
+  if [ -z "${PI_KERNEL_RAG_INDEXES:-}" ] && [ -z "${PI_KERNEL_RAG_INDEX:-}" ] && [ -w "$pi_kernel_home" ]; then
+    # `rag/indexes.txt` is written by `rag/install.sh`: one `label<TAB>path` per
+    # line, project first. Without it the single project index is the default.
+    if [ -f "$pi_kernel_home/rag/indexes.txt" ]; then
+      PI_KERNEL_RAG_INDEXES=$(cut -f2 "$pi_kernel_home/rag/indexes.txt" | tr '\n' ':')
+      case "$PI_KERNEL_RAG_INDEXES" in
+        "") ;;
+        *) export PI_KERNEL_RAG_INDEXES ;;
+      esac
+    else
+      PI_KERNEL_RAG_INDEX=$pi_kernel_home/rag/index.sqlite
+      export PI_KERNEL_RAG_INDEX
+    fi
   fi
   # Modes that print and exit never call a tool; loading an extension for them
   # would only slow startup down.
   case " $* " in
     *" --version "*|*" -v "*|*" --help "*|*" -h "*|*" --export "*|*" --list-models "*) ;;
     *) set -- --extension "$pi_rag_ext" "$@" ;;
+  esac
+fi
+# Kernel-owned skills travel in the same release. They are advertised only when
+# the toolchain they describe exists here: the Worker image carries the file but
+# not a host's /home/luyx/ctf-tools, and a skill pointing at nothing is noise.
+pi_skills=$pi_kernel_home/install/releases/$pi_current_version/extras/skills
+if [ -z "${PI_KERNEL_SKILLS_OFF:-}" ] && [ -d "$pi_skills/ctf-tools" ] \
+  && [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ]; then
+  case " $* " in
+    *" --version "*|*" -v "*|*" --help "*|*" -h "*|*" --export "*|*" --list-models "*) ;;
+    *) set -- --skill "$pi_skills/ctf-tools" "$@" ;;
   esac
 fi
 exec "$pi_release_bin" "$@"

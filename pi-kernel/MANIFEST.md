@@ -201,31 +201,64 @@ back after a merge.
   the build context (which stays `docker/worker/`). `release-images.yml` runs the
   same staging step.
 
-### K6 — The kernel agent has built-in retrieval over the project
+### K6 — The kernel agent has built-in retrieval over the project and its corpora
 
 - **files** `pi-kernel/rag/knowledge-search.ts` *(new)*,
   `pi-kernel/rag/build-index.mjs` *(new)*, `pi-kernel/rag/install.sh` *(new)*,
   `pi-kernel/scripts/pi-build.sh` (copies `extras/rag` into the release),
-  `pi-kernel/scripts/pi-sync.sh` (the launcher loads it),
-  `scripts/stage_worker_pi_source.sh` (stages it for the image build)
+  `pi-kernel/scripts/pi-sync.sh` (the launcher loads it and fills
+  `PI_KERNEL_RAG_INDEXES`), `scripts/stage_worker_pi_source.sh` (stages it for
+  the image build), `docker/worker/Dockerfile` (builds the corpus index in the
+  `knowledge` stage)
 - **kind** new + edit
 - **what** every release carries a pi extension under `extras/rag/` that
-  registers one tool, `knowledge_search`, over an FTS5 index of the project's own
-  files (git-tracked plus untracked-but-not-ignored, so `.gitignore` decides what
-  is never indexed). `install.sh` builds the index into
-  `pi-home/rag/index.sqlite` with the kernel's node — no service, no network, no
-  dependency. The launcher passes
-  `--extension <release>/extras/rag/knowledge-search.ts` to every run except
-  `--version`/`--help`/`--export`/`--list-models` and exports
-  `PI_KERNEL_RAG_INDEX`; explicit extension paths survive `--no-extensions`, so a
-  restricted run keeps the retrieval tool and drops everything else.
+  registers one tool, `knowledge_search`, over one or more FTS5 indexes. The
+  project index covers this checkout's own files (git-tracked plus
+  untracked-but-not-ignored, so `.gitignore` decides what is never indexed);
+  `install.sh --corpus label=dir[:skip,…]` registers further corpora, each its
+  own index and each recorded in `rag/corpora.tsv`, so a later `install.sh`
+  refreshes all of them. Results are merged round-robin by rank (bm25 is not
+  comparable across indexes) and tagged with their corpus. Everything is built
+  with the kernel's node — no service, no network, no dependency. The launcher
+  passes `--extension <release>/extras/rag/knowledge-search.ts` to every run
+  except `--version`/`--help`/`--export`/`--list-models`; explicit extension
+  paths survive `--no-extensions`, so a restricted run keeps the retrieval tool
+  and drops everything else.
 - **why** the agent could always *reach* the project and never *rank* it. Making
   it built-in means no caller passes a flag and no configuration file exists: a
   fresh clone is `git clone` + `pi-kernel/rag/install.sh`, and the desktop and
   worker bundles inherit it because the extension travels inside the release.
+  A multi-gigabyte corpus (a local CTF knowledge base) stays its own index, so
+  the project index does not pay for it.
+- **worker image** the `knowledge` stage builds the same FTS5 index over the
+  fetched corpora (`/home/kali/knowledges`, `/home/kali/pocs`, nuclei templates)
+  into `/home/kali/knowledge/index.sqlite` and the image sets
+  `PI_KERNEL_RAG_INDEX` to it. `WORKER_KNOWLEDGE_INDEX=0` turns that off.
 - **off switch** `PI_KERNEL_RAG_OFF=1` (launcher) or `PI_KERNEL_RAG_AUTOBUILD=1`
   to let a container build an index for its own workspace. A missing index is a
   message in the tool result, never a failed turn.
+
+### K7 — Kernel-owned skills ship with the release
+
+- **files** `pi-kernel/skills/ctf-tools/**` *(new)*,
+  `pi-kernel/scripts/pi-build.sh` (copies `pi-kernel/skills` to
+  `extras/skills`), `pi-kernel/scripts/pi-sync.sh` (the launcher passes
+  `--skill <release>/extras/skills/ctf-tools`)
+- **kind** new + edit
+- **what** a skill this build owns is a directory under `pi-kernel/skills/`,
+  copied into the release and loaded by the launcher with an explicit `--skill`
+  — which, like `--extension`, survives `--no-skills`. The first one is
+  `ctf-tools`: the machine's offline CTF toolchain (pwn/web/rev/crypto/forensics
+  entry points, activation, and per-category playbooks).
+- **why** the toolchain exists on the host and was invisible to the agent: pi's
+  own discovery only looks at the agent directory and the workspace, and the
+  kernel's agent directory is deliberately kernel-owned (`MANIFEST.md` K4). A
+  release-carried skill makes it part of the runtime instead of a machine
+  configuration.
+- **host-bound** the skill describes `/home/luyx/ctf-tools`, so the launcher
+  advertises it only when that directory exists (`PI_KERNEL_CTF_TOOLS` points
+  elsewhere, `PI_KERNEL_SKILLS_OFF=1` disables it). The Worker image carries the
+  file but not a host toolchain, and does not advertise it.
 
 ---
 

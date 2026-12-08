@@ -15,7 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 const CHUNK = 1200; // characters per chunk
 const OVERLAP = 200; // characters of context carried into the next chunk
@@ -47,26 +47,46 @@ export function cjkJoin(text) {
 }
 
 function parseArgs(argv) {
-  const out = { root: process.cwd(), out: null, tokenizer: "unicode61", quiet: false, check: false, ifStale: false };
+  const out = {
+    roots: [],
+    out: null,
+    label: "",
+    exclude: [],
+    paths: "relative",
+    tokenizer: "unicode61",
+    quiet: false,
+    check: false,
+    ifStale: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
-    if (flag === "--root") out.root = resolve(argv[++i]);
+    if (flag === "--root") out.roots.push(resolve(argv[++i]));
     else if (flag === "--out") out.out = resolve(argv[++i]);
+    else if (flag === "--paths") out.paths = argv[++i];
+    else if (flag === "--label") out.label = argv[++i];
+    else if (flag === "--exclude") out.exclude.push(argv[++i]);
     else if (flag === "--tokenizer") out.tokenizer = argv[++i];
     else if (flag === "--quiet") out.quiet = true;
     else if (flag === "--check") out.check = true;
     else if (flag === "--if-stale") out.ifStale = true;
     else if (flag === "-h" || flag === "--help") {
-      console.log("usage: build-index.mjs [--root DIR] [--out FILE] [--tokenizer unicode61|trigram] [--quiet] [--check] [--if-stale]");
+      console.log(
+        "usage: build-index.mjs [--root DIR ...] [--out FILE] [--label NAME] [--exclude DIR] [--paths relative|absolute] [--tokenizer unicode61|trigram] [--quiet] [--check] [--if-stale]",
+      );
       process.exit(0);
     } else {
       console.error(`build-index: unknown argument ${flag}`);
       process.exit(2);
     }
   }
-  if (out.out === null) out.out = join(out.root, "pi-kernel", "pi-home", "rag", "index.sqlite");
+  if (out.roots.length === 0) out.roots.push(resolve(process.cwd()));
+  if (out.out === null) out.out = join(out.roots[0], "pi-kernel", "pi-home", "rag", "index.sqlite");
   if (!["unicode61", "trigram"].includes(out.tokenizer)) {
     console.error("build-index: --tokenizer must be unicode61 or trigram");
+    process.exit(2);
+  }
+  if (!["relative", "absolute"].includes(out.paths)) {
+    console.error("build-index: --paths must be relative or absolute");
     process.exit(2);
   }
   return out;
@@ -119,9 +139,9 @@ function walk(dir, root, out = []) {
   return out;
 }
 
-function wanted(relPath) {
+function wanted(relPath, excluded) {
   const segments = relPath.split("/");
-  if (segments.some((segment) => SKIP_SEGMENTS.has(segment))) return false;
+  if (segments.some((segment) => SKIP_SEGMENTS.has(segment) || excluded.has(segment))) return false;
   const name = segments[segments.length - 1];
   if (SKIP_NAME.some((pattern) => pattern.test(name))) return false;
   const dot = name.lastIndexOf(".");
@@ -190,10 +210,23 @@ function summary(dbPath) {
   }
 }
 
+// Each root contributes its own files. A single git root is listed by git; any
+// other shape (several roots, a bare corpus directory) is walked, because a
+// corpus of fetched repositories has no .git to ask.
+function corpus(roots) {
+  const entries = [];
+  for (const root of roots) {
+    const listed = roots.length === 1 ? listFiles(root) : null;
+    for (const rel of listed ?? walk(root, root)) entries.push({ root, rel });
+  }
+  return entries;
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const root = gitRoot(options.root) ?? options.root;
-  const files = listFiles(root) ?? walk(root, root);
+  const roots = options.roots.map((dir) => gitRoot(dir) ?? dir);
+  const entries = corpus(roots);
+  const head = roots.length === 1 ? gitHead(roots[0]) : "unknown";
   const indexDir = dirname(options.out);
   mkdirSync(indexDir, { recursive: true });
 
@@ -203,16 +236,19 @@ function main() {
       process.exit(1);
     }
     const meta = summary(options.out);
-    const head = gitHead(root);
     const ok = meta.head === head;
     console.log(JSON.stringify({ ok, head, built_at: meta.built_at, index: options.out }, null, 2));
     process.exit(ok ? 0 : 1);
   }
 
-  // --if-stale: a checkout whose HEAD the index already describes needs no work.
+  // --if-stale: an index that already describes this corpus, built the way this
+  // run would build it, needs no work. The label/paths check matters: changing
+  // either changes what the index contains, and a corpus without git ("unknown")
+  // would otherwise look current forever.
   if (options.ifStale && existsSync(options.out)) {
     const previous = summary(options.out);
-    if (previous.head === gitHead(root)) {
+    const label = options.label || basename(roots[0]);
+    if (previous.head === head && previous.paths === options.paths && previous.label === label && previous.roots === roots.join(" ")) {
       if (!options.quiet) {
         console.log(JSON.stringify({ ...previous, index: options.out, skipped: true }, null, 2));
       } else {
@@ -246,12 +282,13 @@ function main() {
   let bytes = 0;
 
   db.exec("BEGIN");
-  for (const relPath of files) {
-    if (!wanted(relPath)) {
+  const excluded = new Set(options.exclude.map((name) => name.replace(/^\/+|\/+$/g, "")).filter(Boolean));
+  for (const { root, rel } of entries) {
+    if (!wanted(rel, excluded)) {
       skipped += 1;
       continue;
     }
-    const absolute = join(root, relPath);
+    const absolute = join(root, rel);
     let stat;
     try {
       stat = statSync(absolute);
@@ -265,7 +302,8 @@ function main() {
       skipped += 1;
       continue;
     }
-    const markdown = /\.(md|markdown)$/i.test(relPath);
+    const relPath = options.paths === "absolute" ? absolute : rel;
+    const markdown = /\.(md|markdown)$/i.test(rel);
     const pieces = chunk(text, markdown);
     if (pieces.length === 0) continue;
     insertFile.run(relPath, stat.size, Math.floor(stat.mtimeMs), createHash("sha256").update(text).digest("hex"));
@@ -277,8 +315,11 @@ function main() {
   db.exec("INSERT INTO chunks_fts (rowid, path, heading, body) SELECT id, path, heading, body FROM chunks");
   db.exec("INSERT INTO chunks_fts (chunks_fts) VALUES ('optimize')");
   const meta = {
-    root,
-    head: gitHead(root),
+    root: roots.length === 1 ? roots[0] : "",
+    roots: roots.join(" "),
+    paths: options.paths,
+    label: options.label || basename(roots[0]),
+    head,
     built_at: new Date().toISOString(),
     tokenizer: options.tokenizer,
     files: String(indexed),

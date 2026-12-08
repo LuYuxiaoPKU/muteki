@@ -174,6 +174,8 @@ main() {
   # (pi-kernel/RAG.md).
   mkdir -p "$stage/extras/rag"
   cp "$root/pi-kernel/rag/build-index.mjs" "$root/pi-kernel/rag/knowledge-search.ts" "$stage/extras/rag/"
+  # Kernel-owned skills travel the same way and are loaded by the launcher.
+  cp -a "$root/pi-kernel/skills" "$stage/extras/skills"
 
   built=$("$node_bin/node" "$stage/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version 2>&1) || {
     printf 'pi-build: the built bundle does not run:\n%s\n' "$built" >&2

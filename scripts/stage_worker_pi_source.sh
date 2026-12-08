@@ -26,11 +26,12 @@ build=$repo/pi-kernel/build
 [ -f "$build/package-lock.json" ] || { printf 'stage: %s/package-lock.json is missing\n' "${build#$repo/}" >&2; exit 1; }
 
 rm -rf "$dest"
-mkdir -p "$dest/pi-kernel/build" "$dest/pi-kernel/scripts" "$dest/pi-kernel/rag" "$dest/vendor/upstream-pi"
+mkdir -p "$dest/pi-kernel/build" "$dest/pi-kernel/scripts" "$dest/pi-kernel/rag" "$dest/pi-kernel/skills" "$dest/vendor/upstream-pi"
 # `cp`, not `rsync`: the destination was just wiped, so there is nothing to prune.
 cp -a "$vendor/." "$dest/vendor/upstream-pi/"
 cp "$repo/pi-kernel/pi.lock.json" "$dest/pi-kernel/pi.lock.json"
 cp "$build/package.json" "$build/package-lock.json" "$dest/pi-kernel/build/"
 cp "$repo/pi-kernel/scripts/pi-build.sh" "$repo/pi-kernel/scripts/pi-sync.sh" "$dest/pi-kernel/scripts/"
 cp "$repo/pi-kernel/rag/build-index.mjs" "$repo/pi-kernel/rag/knowledge-search.ts" "$dest/pi-kernel/rag/"
+cp -a "$repo/pi-kernel/skills/." "$dest/pi-kernel/skills/"
 printf 'stage: pi source staged at %s (%s)\n' "${dest#$repo/}" "$(du -sh "$dest" | cut -f1)"

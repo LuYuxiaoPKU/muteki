@@ -49,7 +49,7 @@ RUN sh /opt/muteki/pi-source/pi-kernel/scripts/pi-build.sh && \
     rm -rf /opt/muteki/pi-source/pi-kernel/pi-home/build && \
     /opt/muteki/pi-source/pi-kernel/pi-home/bin/pi --version
 
-FROM worker-base AS knowledge
+FROM node-base AS knowledge
 COPY wordlists/ctf-micro/ /usr/share/wordlists/ctf-micro/
 RUN set -eu; \
     fetch() { target="$1"; repo="$2"; revision="$3"; \
@@ -65,9 +65,27 @@ RUN set -eu; \
     fetch /home/kali/.local/nuclei-templates https://github.com/projectdiscovery/nuclei-templates.git 883c2a69abe7560f469e737260322bd05888e887; \
     find /home/kali/knowledges /home/kali/pocs /home/kali/.local/nuclei-templates -type f | sort > /home/kali/KNOWLEDGE_INDEX.txt
 
+# The same retrieval the kernel ships (`pi-kernel/rag`), over the corpora above:
+# one FTS5 index built with the image's own node, absolute paths so a hit opens
+# directly, and no network at query time. The `knowledge` stage therefore starts
+# from `node-base` — it copies only the index and the corpora onward.
+ARG WORKER_KNOWLEDGE_INDEX=1
+COPY .pi-source/pi-kernel/rag/build-index.mjs /opt/muteki/rag/build-index.mjs
+RUN set -eu; \
+    mkdir -p /home/kali/knowledge; \
+    if [ "$WORKER_KNOWLEDGE_INDEX" = "1" ]; then \
+      node /opt/muteki/rag/build-index.mjs \
+        --root /home/kali/knowledges \
+        --root /home/kali/pocs \
+        --root /home/kali/.local/nuclei-templates \
+        --paths absolute \
+        --out /home/kali/knowledge/index.sqlite; \
+    fi
+
 FROM node-base AS final
 ARG TARGETARCH
 ARG NPM_REGISTRY=https://registry.npmjs.org
+ARG WORKER_KNOWLEDGE_INDEX=1
 COPY engines.json minimum_versions.json capabilities.py /opt/muteki/
 RUN python3 /opt/muteki/capabilities.py --check-pins
 RUN --mount=type=cache,target=/root/.npm \
@@ -98,8 +116,18 @@ COPY --from=knowledge /home/kali/knowledges/ /home/kali/knowledges/
 COPY --from=knowledge /home/kali/pocs/ /home/kali/pocs/
 COPY --from=knowledge /home/kali/.local/nuclei-templates/ /home/kali/.local/nuclei-templates/
 COPY --from=knowledge /home/kali/KNOWLEDGE_INDEX.txt /home/kali/KNOWLEDGE_INDEX.txt
+COPY --from=knowledge /home/kali/knowledge/ /home/kali/knowledge/
 COPY --from=knowledge /opt/muteki/knowledge-commits.tsv /opt/muteki/knowledge-commits.tsv
 COPY --from=knowledge /usr/share/wordlists/ctf-micro/ /usr/share/wordlists/ctf-micro/
+# The kernel agent's retrieval tool reads the baked corpus index. The launcher
+# only defaults this when the environment does not set it, so a run can point
+# `knowledge_search` at another index without losing the corpus.
+ENV PI_KERNEL_RAG_INDEX=/home/kali/knowledge/index.sqlite
+RUN if [ "$WORKER_KNOWLEDGE_INDEX" = "1" ]; then \
+      test -r /home/kali/knowledge/index.sqlite && \
+      chown -R kali:kali /home/kali/knowledge && \
+      chmod -R a+rX /home/kali/knowledge; \
+    fi
 ARG CHISEL_VERSION=1.12.0
 RUN mkdir -p /usr/share/chisel-common-binaries && \
     curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 "https://github.com/jpillora/chisel/releases/download/v${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_amd64.gz" -o /tmp/chisel-amd64.gz && \

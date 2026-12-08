@@ -1,33 +1,45 @@
 #!/bin/sh
-# Build the knowledge index the kernel agent's `knowledge_search` tool reads.
+# Build the knowledge indexes the kernel agent's `knowledge_search` tool reads.
 #
-# The index covers this project — every tracked file plus untracked-but-not-
-# ignored ones — and is built with the kernel's own node, so a fresh clone needs
-# nothing but this command. The launcher (`pi-home/bin/pi`) loads the extension
-# and points at the index by itself; there is no second step and no config file.
+# The project index covers this checkout — every tracked file plus
+# untracked-but-not-ignored ones — and is built with the kernel's own node, so a
+# fresh clone needs nothing but this command. Extra corpora (a local knowledge
+# base, a corpus of notes) are registered with `--corpus` and indexed the same
+# way. The launcher (`pi-home/bin/pi`) loads the extension and points it at every
+# configured index by itself; there is no second step and no config file to edit.
 #
-#   pi-kernel/rag/install.sh              # build or refresh the index
-#   pi-kernel/rag/install.sh --check      # report status, build nothing
-#   pi-kernel/rag/install.sh --force      # rebuild even when HEAD matches
-#   pi-kernel/rag/install.sh --root DIR   # index another project instead
+#   pi-kernel/rag/install.sh                    # build or refresh every index
+#   pi-kernel/rag/install.sh --check            # report status, build nothing
+#   pi-kernel/rag/install.sh --force            # rebuild even when HEAD matches
+#   pi-kernel/rag/install.sh --root DIR         # index another project instead
+#   pi-kernel/rag/install.sh --corpus label=dir[:skip1,skip2]
+#   pi-kernel/rag/install.sh --drop-corpus label
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$here/../.." && pwd)
 home_dir=$repo/pi-kernel/pi-home
 builder=$here/build-index.mjs
+rag_dir=$home_dir/rag
+corpora_file=$rag_dir/corpora.tsv
+indexes_file=$rag_dir/indexes.txt
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 
 check=0
 force=0
 source_root=$repo
+add_corpora=
+drop_corpora=
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --check) check=1 ;;
     --force) force=1 ;;
     --root) shift; source_root=$(CDPATH= cd -- "${1:?--root needs a directory}" && pwd) ;;
+    --corpus) shift; add_corpora="$add_corpora${add_corpora:+
+}${1:?--corpus needs label=dir}" ;;
+    --drop-corpus) shift; drop_corpora="$drop_corpora ${1:?--drop-corpus needs a label}" ;;
     *) usage; exit 2 ;;
   esac
   shift
@@ -51,8 +63,29 @@ node_bin=$(find_node) || {
   exit 1
 }
 
-index=$home_dir/rag/index.sqlite
-mkdir -p "$home_dir/rag"
+mkdir -p "$rag_dir"
+: > "$corpora_file.tmp"
+if [ -f "$corpora_file" ]; then cat "$corpora_file" >> "$corpora_file.tmp"; fi
+for entry in $drop_corpora; do
+  awk -F'\t' -v label="$entry" '$1 != label' "$corpora_file.tmp" > "$corpora_file.next"
+  mv "$corpora_file.next" "$corpora_file.tmp"
+done
+if [ -n "$add_corpora" ]; then
+  printf '%s\n' "$add_corpora" | while IFS= read -r spec; do
+    [ -n "$spec" ] || continue
+    label=${spec%%=*}
+    rest=${spec#*=}
+    dir=${rest%%:*}
+    skip=
+    [ "$rest" = "$dir" ] || skip=${rest#*:}
+    case "$label" in ""|*[!A-Za-z0-9._-]*) printf 'rag: invalid corpus label: %s\n' "$label" >&2; exit 2 ;; esac
+    dir=$(CDPATH= cd -- "$dir" && pwd) || { printf 'rag: no such corpus directory: %s\n' "$dir" >&2; exit 2; }
+    awk -F'\t' -v label="$label" '$1 != label' "$corpora_file.tmp" > "$corpora_file.next"
+    printf '%s\t%s\t%s\n' "$label" "$dir" "$skip" >> "$corpora_file.next"
+    mv "$corpora_file.next" "$corpora_file.tmp"
+  done
+fi
+mv "$corpora_file.tmp" "$corpora_file"
 
 # The extension travels with the release (pi-build.sh copies it there). Refresh
 # that copy and the launcher, so a checkout that predates this feature — or an
@@ -62,14 +95,44 @@ if [ -f "$current" ]; then
   version=$(head -1 "$current")
   release=$home_dir/install/releases/$version
   if [ -d "$release" ]; then
-    mkdir -p "$release/extras/rag"
+    mkdir -p "$release/extras/rag" "$release/extras/skills"
     cp "$builder" "$here/knowledge-search.ts" "$release/extras/rag/"
+    cp -a "$repo/pi-kernel/skills/." "$release/extras/skills/"
     sh "$repo/pi-kernel/scripts/pi-sync.sh" --use "$version" >/dev/null 2>&1 || true
   fi
 fi
 
+build_one() { # build_one <label> <file> <dir> <skip> [absolute]
+  label=$1
+  file=$2
+  dir=$3
+  skip=$4
+  absolute=${5:-}
+  set -- --root "$dir" --out "$file" --label "$label"
+  # A corpus outside this checkout is not reachable by a relative path, so its
+  # hits must open directly.
+  [ "$absolute" = absolute ] && set -- "$@" --paths absolute
+  if [ -n "$skip" ]; then
+    old_ifs=$IFS
+    IFS=,
+    for name in $skip; do set -- "$@" --exclude "$name"; done
+    IFS=$old_ifs
+  fi
+  if [ "$force" -eq 1 ]; then
+    "$node_bin/node" --no-warnings "$builder" "$@"
+  else
+    "$node_bin/node" --no-warnings "$builder" "$@" --if-stale
+  fi
+}
+
 if [ "$check" -eq 1 ]; then
-  exec "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$index" --check
+  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$rag_dir/index.sqlite" --check
+  while IFS="$(printf '\t')" read -r label dir skip; do
+    [ -n "$label" ] || continue
+    printf '%s: ' "$label"
+    "$node_bin/node" --no-warnings "$builder" --root "$dir" --out "$rag_dir/$label.sqlite" --check || true
+  done < "$corpora_file"
+  exit 0
 fi
 
 if [ ! -x "$home_dir/bin/pi" ] && [ "$source_root" = "$repo" ]; then
@@ -77,27 +140,40 @@ if [ ! -x "$home_dir/bin/pi" ] && [ "$source_root" = "$repo" ]; then
   sh "$repo/pi-kernel/scripts/pi-build.sh" >&2
 fi
 
-printf 'rag: indexing %s\n' "$source_root" >&2
-if [ "$force" -eq 1 ]; then
-  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$index"
-else
-  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$index" --if-stale
-fi
+printf 'rag: indexing project %s\n' "$source_root" >&2
+build_one project "$rag_dir/index.sqlite" "$source_root" ""
+printf 'project\t%s\n' "$rag_dir/index.sqlite" > "$indexes_file.tmp"
 
-"$node_bin/node" --no-warnings --input-type=commonjs - "$index" "$source_root" <<'NODE'
+while IFS="$(printf '\t')" read -r label dir skip; do
+  [ -n "$label" ] || continue
+  printf 'rag: indexing corpus %s (%s)\n' "$label" "$dir" >&2
+  build_one "$label" "$rag_dir/$label.sqlite" "$dir" "$skip" absolute
+  printf '%s\t%s\n' "$label" "$rag_dir/$label.sqlite" >> "$indexes_file.tmp"
+done < "$corpora_file"
+mv "$indexes_file.tmp" "$indexes_file"
+
+"$node_bin/node" --no-warnings --input-type=commonjs - "$indexes_file" "$source_root" <<'NODE'
 const { DatabaseSync } = require("node:sqlite");
 const { spawnSync } = require("node:child_process");
-const [index, root] = process.argv.slice(2);
-const db = new DatabaseSync(index, { readOnly: true });
-const meta = Object.fromEntries(db.prepare("SELECT key, value FROM meta").all().map((r) => [r.key, r.value]));
+const { readFileSync } = require("node:fs");
+const [listFile, root] = process.argv.slice(2);
 const head = spawnSync("git", ["-C", root, "rev-parse", "--short=12", "HEAD"], { encoding: "utf8" });
 const current = head.status === 0 ? head.stdout.trim() : "unknown";
-const hit = db.prepare("SELECT c.path, c.line FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? LIMIT 1").get('"runtime"');
-console.log(`rag: files=${meta.files} chunks=${meta.chunks} built_at=${meta.built_at} head=${meta.head}${current !== meta.head ? ` (working tree is at ${current})` : ""}`);
-console.log(`rag: sample ${hit ? `${hit.path}:${hit.line}` : "(no hit)"}`);
-db.close();
+let bytes = 0;
+for (const line of readFileSync(listFile, "utf8").split("\n")) {
+  if (!line.trim()) continue;
+  const [label, path] = line.split("\t");
+  const db = new DatabaseSync(path, { readOnly: true });
+  const meta = Object.fromEntries(db.prepare("SELECT key, value FROM meta").all().map((r) => [r.key, r.value]));
+  const hit = db.prepare("SELECT c.path, c.line FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? LIMIT 1").get('"runtime"');
+  console.log(`rag: ${label.padEnd(10)} files=${meta.files} chunks=${meta.chunks} built_at=${meta.built_at} head=${meta.head}${meta.head !== "unknown" && current !== meta.head ? ` (working tree at ${current})` : ""}`);
+  console.log(`rag: ${"".padEnd(10)} sample ${hit ? `${hit.path}:${hit.line}` : "(no hit)"}`);
+  db.close();
+  bytes += require("node:fs").statSync(path).size;
+}
+console.log(`rag: ${"".padEnd(10)} total ${(bytes / 1e6).toFixed(1)} MB`);
 NODE
 
-printf 'rag: index   = %s\n' "$index" >&2
+printf 'rag: indexes = %s\n' "$indexes_file" >&2
 printf 'rag: loaded  = every pi started through %s (PI_KERNEL_RAG_OFF=1 disables it)\n' "$home_dir/bin/pi" >&2
 printf 'rag: refresh = %s --force\n' "$here/install.sh" >&2
