@@ -25,6 +25,95 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How long a planner call may go without the model or a tool advancing.
+///
+/// This used to be a fixed wall clock over the whole call, which cut a planner
+/// that was still working exactly where it cut a stalled one. A slow model — in
+/// run-0025 one round spent 35k reasoning tokens before its next tool call —
+/// lost every attempt that way, and each loss was reported as a model that had
+/// never committed. Only silence counts now; work that keeps producing events
+/// keeps its call.
+const PLANNER_STALL: Duration = Duration::from_secs(300);
+
+/// Backstop for a model that streams forever without ever committing, so one
+/// call cannot hold the coordinator indefinitely. A Run whose execution budget
+/// is configured still tightens this.
+const PLANNER_CEILING: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// No event showed the model or a tool advancing for `PLANNER_STALL`.
+    Stalled,
+    /// The backstop elapsed while the planner was still working.
+    Ceiling,
+}
+
+/// Decide whether a planner call has to end, from the idle time it has measured
+/// and the wall clock it has used. Both inputs come from the caller so the rule
+/// stays testable without waiting out a real timeout.
+fn planner_cut(
+    idle: Duration,
+    elapsed: Duration,
+    stall: Duration,
+    ceiling: Duration,
+) -> Option<Cut> {
+    if elapsed >= ceiling {
+        Some(Cut::Ceiling)
+    } else if idle >= stall {
+        Some(Cut::Stalled)
+    } else {
+        None
+    }
+}
+
+/// The failure text a cut leaves behind. It names what happened and what the
+/// planner had done, so the Run record says more than "no durable commit".
+fn planner_timeout_message(
+    cut: Cut,
+    stall: Duration,
+    ceiling: Duration,
+    tools: &[String],
+) -> String {
+    let tools = if tools.is_empty() {
+        "none".to_owned()
+    } else {
+        tools.join(",")
+    };
+    match cut {
+        Cut::Stalled => format!(
+            "Pi Decide made no progress for {}s and did not commit a planner draft (tools used: {tools})",
+            stall.as_secs()
+        ),
+        Cut::Ceiling => format!(
+            "Pi Decide ran for {}s without committing a planner draft (tools used: {tools})",
+            ceiling.as_secs()
+        ),
+    }
+}
+
+/// Events that mean the planner session actually advanced: the model streamed
+/// text or reasoning, a tool item moved, or a request completed. Capability
+/// advertisements, warnings and unreadable protocol lines are not progress —
+/// counting them would reset the stall window while nothing is happening.
+fn is_planner_progress(event: &agent::AgentEvent) -> bool {
+    use agent::AgentEvent;
+    matches!(
+        event,
+        AgentEvent::Delta { .. }
+            | AgentEvent::ItemStarted(_)
+            | AgentEvent::ItemUpdated(_)
+            | AgentEvent::ItemCompleted(_)
+            | AgentEvent::TurnStarted { .. }
+            | AgentEvent::TurnAccepted { .. }
+            | AgentEvent::TurnRetry { .. }
+            | AgentEvent::ContinuationStarted { .. }
+            | AgentEvent::TokenUsage(_)
+            | AgentEvent::UsageDetail { .. }
+            | AgentEvent::ContextCompacted(_)
+            | AgentEvent::ModelFallbackDetected { .. }
+    )
+}
+
 fn compact_trace(text: &str, max_chars: usize) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -1177,10 +1266,14 @@ pub(crate) async fn run_mode(
         let generation=state.store.get("runs",run_id).ok().flatten().and_then(|run|run["execution_generation"].as_u64()).unwrap_or(1);
         let usage_spec=super::worker::WorkerSpec{solver_id:format!("{role}-g{generation}"),profile_id:"planner".into(),profile_label:role.into(),raw_engine:"cli-pi".into(),norm_engine:"pi".into(),adapter_id:"pi.rpc".into(),instance_id:"default".into(),model:Some(selection.model.clone()),effort:selection.effort.clone(),account_id:selection.account_id.clone(),effective_credential_id:format!("account:{}",selection.account_id),backend:"container".into(),profile:settings["llm_profiles"]["planner"].clone()};
         let mut usage=super::usage::Observer::new(&native_id,role);
-        let call_limit=super::execution_budget::limit(&state,run_id,"execute",Duration::from_secs(300)).map_err(|error|Failure::new("PlannerBudgetExpired",error,String::new()))?;
+        // Waiting for container capacity is a queue, not the call. The call
+        // itself is bounded by silence under a ceiling, so the container has to
+        // be allowed to live that long as well.
+        let admission_wait=super::execution_budget::limit(&state,run_id,"execute",Duration::from_secs(300)).map_err(|error|Failure::new("PlannerBudgetExpired",error,String::new()))?;
+        let ceiling=super::execution_budget::limit(&state,run_id,"execute",PLANNER_CEILING).map_err(|error|Failure::new("PlannerBudgetExpired",error,String::new()))?;
         let tag = format!("{mode}-{role}");
         let node = crate::runner_remote::controller::selected(&settings).unwrap_or("local").to_owned();
-        let reservation = crate::runner_resources::admit_wait(&state, &native_id, &tag, &node, call_limit, ||{}).await
+        let reservation = crate::runner_resources::admit_wait(&state, &native_id, &tag, &node, admission_wait, ||{}).await
             .map_err(|error| Failure::new("PlannerAdmissionTimeout", error, String::new()))?;
         let spec = WorkerSpec {
             reservation_id:Some(reservation.id().to_owned()),
@@ -1192,7 +1285,7 @@ pub(crate) async fn run_mode(
             stdin: Some(source.to_owned()),
             stdin_mode: None,
             env,
-            timeout_sec: call_limit.as_secs().max(1) as i64,
+            timeout_sec: ceiling.as_secs().max(1) as i64,
             tag: Some(tag),
             output_limit_bytes: handle.limits.output_limit_bytes,
             disk_limit_bytes: handle.limits.disk_limit_bytes,
@@ -1206,11 +1299,17 @@ pub(crate) async fn run_mode(
         let mut errors = Vec::new();
         let mut tool_names = Vec::new();
         let mut exit_code = None;
-        let deadline = Instant::now() + call_limit;
+        // The admission wait above stays a plain bound; the call itself is
+        // bounded by silence, the same way the RPC path is.
+        let stall = PLANNER_STALL;
+        let started = Instant::now();
+        let mut last_progress = started;
+        let mut cut: Option<Cut> = None;
         let mut last_peek_refresh = Instant::now();
         let mut last_graph_state: Option<(i64, u64)> = None;
         let mut committed_at:Option<Instant>=None;
-        while Instant::now() < deadline {
+        loop {
+            if let Some(reason) = planner_cut(last_progress.elapsed(), started.elapsed(), stall, ceiling) { cut = Some(reason); break; }
             let committed=fs::read(&draft_path).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|draft|draft["committed"]==true && draft["operations"].is_array());
             if committed && committed_at.is_none(){committed_at=Some(Instant::now());}
             if committed_at.is_some_and(|at|at.elapsed()>=Duration::from_secs(5)){break;}
@@ -1257,6 +1356,9 @@ pub(crate) async fn run_mode(
             else {
                 continue;
             };
+            // Any frame is the child saying something; silence is what the
+            // stall window measures.
+            last_progress = Instant::now();
             match frame.t.as_str() {
                 "transport_error"=>{errors.push("Planner transport was lost; process outcome is unknown".into());break;}
                 "out" => {
@@ -1288,18 +1390,36 @@ pub(crate) async fn run_mode(
             }
         }
         let raw_response = assistant.join("\n");
-        let draft: Value = fs::read_to_string(&draft_path)
+        let draft: Value = match fs::read_to_string(&draft_path)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .ok_or_else(|| {
-                Failure::new(
-                    "ReportFormatError",
-                    "Pi Decide 草稿无法读取",
-                    raw_response.clone(),
-                )
-            })?;
+        {
+            Some(draft) => draft,
+            // Nothing on disk: either the call was cut before the extension
+            // wrote anything, or the draft is unreadable for its own reasons.
+            None => {
+                return Err(match cut {
+                    Some(reason) => Failure::new(
+                        "PlannerTimeoutError",
+                        planner_timeout_message(reason, stall, ceiling, &tool_names),
+                        raw_response,
+                    ),
+                    None => Failure::new(
+                        "ReportFormatError",
+                        "Pi Decide 草稿无法读取",
+                        raw_response,
+                    ),
+                });
+            }
+        };
         if draft["committed"] != true || !draft["operations"].is_array() {
-            if exit_code.is_none(){return Err(Failure::new("PlannerTimeoutError","Pi Decide exceeded its deadline without a durable commit",raw_response));}
+            if let Some(reason) = cut {
+                return Err(Failure::new(
+                    "PlannerTimeoutError",
+                    planner_timeout_message(reason, stall, ceiling, &tool_names),
+                    raw_response,
+                ));
+            }
 
             let detail = if errors.is_empty() {
                 "Pi did not commit a valid planner draft".to_owned()
@@ -1544,13 +1664,25 @@ async fn run_local(
         mcp_servers: Vec::new(),
         extra_roots: Vec::new(),
     };
-    let call_limit =
-        super::execution_budget::limit(&state, run_id, "execute", Duration::from_secs(300))
-            .map_err(fail)?;
-    let deadline = tokio::time::Instant::now() + call_limit;
-    let (session, events) = tokio::time::timeout_at(deadline, state.agents.start(request))
+    let stall = PLANNER_STALL;
+    // The execution budget is the caller's ceiling; without one this is the
+    // backstop alone.
+    let ceiling = super::execution_budget::limit(&state, run_id, "execute", PLANNER_CEILING)
+        .map_err(fail)?;
+    let started = Instant::now();
+    // Starting Pi is itself silent, so it is bounded by the stall window.
+    let (session, events) = tokio::time::timeout(stall, state.agents.start(request))
         .await
-        .map_err(|_| fail("Pi startup exceeded the execution deadline".into()))?
+        .map_err(|_| {
+            Failure::new(
+                "PlannerTimeoutError",
+                format!(
+                    "Pi did not start a planner session within {}s",
+                    stall.as_secs()
+                ),
+                String::new(),
+            )
+        })?
         .map_err(|error| fail(error.message))?;
     session
         .send(SessionCommand::SendTurn {
@@ -1589,15 +1721,28 @@ async fn run_local(
     let mut usage = super::usage::Observer::new(id, role);
     let mut raw = String::new();
     let mut errors = Vec::new();
+    let mut closed: Option<String> = None;
     let mut tool_names = Vec::new();
     let mut seen_tools = std::collections::HashSet::new();
     let mut committed_at: Option<Instant> = None;
     let mut last_peek_refresh = Instant::now();
     let mut last_graph_state: Option<(i64, u64)> = None;
+    let mut last_progress = Instant::now();
+    let mut cut: Option<Cut> = None;
+    let ceiling_at = tokio::time::Instant::from_std(started + ceiling);
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     loop {
         tokio::select! {
-            _=tokio::time::sleep_until(deadline)=>break,
+            // Two timers, one meaning: stop when nothing has advanced for the
+            // stall window, or when the backstop has been running too long.
+            // A timer that has fired ends the call either way — re-checking
+            // and looping would only spin on an expired deadline.
+            _=tokio::time::sleep_until(tokio::time::Instant::from_std(last_progress + stall))=>{
+                cut=Some(planner_cut(last_progress.elapsed(),started.elapsed(),stall,ceiling).unwrap_or(Cut::Stalled));break;
+            },
+            _=tokio::time::sleep_until(ceiling_at)=>{
+                cut=Some(planner_cut(last_progress.elapsed(),started.elapsed(),stall,ceiling).unwrap_or(Cut::Ceiling));break;
+            },
             _=tick.tick()=>{
                 let draft=fs::read(draft_path).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
                 if draft.as_ref().is_some_and(|draft|draft["committed"]==true && draft["operations"].is_array()){if committed_at.is_none(){committed_at=Some(Instant::now());}if committed_at.is_some_and(|at|at.elapsed()>=Duration::from_secs(5)){break;}}
@@ -1636,7 +1781,13 @@ async fn run_local(
                     last_peek_refresh = Instant::now();
                 }
             },
-            event=events.recv()=>{let event=event.map_err(|_|fail("Pi session closed".into()))?;session.observe(&event);usage.observe(&state,run_id,&spec,&event).map_err(fail)?;let Some(event)=event.into_root_event()else{continue};match event{
+            event=events.recv()=>{
+                let event=event.map_err(|_|fail("Pi session closed".into()))?;
+                session.observe(&event);
+                usage.observe(&state,run_id,&spec,&event).map_err(fail)?;
+                let Some(event)=event.into_root_event()else{continue};
+                if is_planner_progress(&event){last_progress=Instant::now();}
+                match event{
                 AgentEvent::Delta{kind:DeltaKind::AssistantText,text,..}=>raw.push_str(&text),
                 AgentEvent::ItemStarted(agent::ThreadItem{id,content:ItemContent::ToolCall{name,input,output,..},..})
                 |AgentEvent::ItemUpdated(agent::ThreadItem{id,content:ItemContent::ToolCall{name,input,output,..},..})
@@ -1645,25 +1796,44 @@ async fn run_local(
                     if let Some(output)=output{super::emit_event(&state,run_id,Some(role),"planner.tool",json!({"call_id":id,"tool":name,"input":input,"output":output}));}
                 },
                 AgentEvent::TurnCompleted{..}=>break,
+                // The child is gone. Waiting out the stall window after this
+                // would only delay a failure the session already reported.
+                AgentEvent::SessionClosed{reason}=>{closed=reason;break;},
                 AgentEvent::TurnFailed{message,..}|AgentEvent::Error{message,fatal:true}=>{errors.push(message);break;},
                 AgentEvent::ProviderStartFailed{error}=>{errors.push(error);break;},_=>{}
             }}
         }
     }
-    let draft = fs::read(draft_path)
+    let committed = fs::read(draft_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(|draft| draft["committed"] == true && draft["operations"].is_array())
-        .ok_or_else(|| {
-            Failure::new(
-                "ReportFormatError",
-                errors
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| "Pi exited without a durable planner commit".into()),
-                raw.clone(),
-            )
-        })?;
+        .filter(|draft| draft["committed"] == true && draft["operations"].is_array());
+    let draft = match committed {
+        Some(draft) => draft,
+        None => {
+            return Err(match cut {
+                // A cut is the harness ending the call while the planner was
+                // still inside it, not a model that refused to commit. Saying
+                // which one it was is the difference between "make the planner
+                // faster" and "the planner is broken".
+                Some(reason) => Failure::new(
+                    "PlannerTimeoutError",
+                    planner_timeout_message(reason, stall, ceiling, &tool_names),
+                    raw.clone(),
+                ),
+                None => Failure::new(
+                    "ReportFormatError",
+                    errors.last().cloned().unwrap_or_else(|| match closed {
+                        Some(reason) if !reason.trim().is_empty() => format!(
+                            "Pi session closed before the planner committed a draft: {reason}"
+                        ),
+                        _ => "Pi exited without a durable planner commit".into(),
+                    }),
+                    raw.clone(),
+                ),
+            });
+        }
+    };
     state.agents.close(id).await;
     let _ = mode;
     Ok(Reply {
@@ -1945,5 +2115,91 @@ mod tests {
                 .any(|trace| trace["output"] == expected_output)
         );
         assert!(snapshot["done_steps"][0]["tool_calls"].as_u64().unwrap() >= 1);
+    }
+
+    // The planner used to end at a fixed wall clock, so a model that was still
+    // working lost the call exactly where a hung one would. These fix the rule:
+    // silence ends a call, work does not.
+    #[test]
+    fn planner_cut_keeps_a_call_that_is_still_producing_events() {
+        let stall = Duration::from_secs(300);
+        let ceiling = Duration::from_secs(3600);
+        // 4 minutes of wall clock, but the last event was 2 seconds ago.
+        assert_eq!(
+            planner_cut(Duration::from_secs(2), Duration::from_secs(240), stall, ceiling),
+            None
+        );
+    }
+
+    #[test]
+    fn planner_cut_ends_a_call_after_the_stall_window() {
+        let stall = Duration::from_secs(300);
+        let ceiling = Duration::from_secs(3600);
+        assert_eq!(
+            planner_cut(
+                Duration::from_secs(300),
+                Duration::from_secs(301),
+                stall,
+                ceiling
+            ),
+            Some(Cut::Stalled)
+        );
+    }
+
+    #[test]
+    fn planner_cut_backstops_a_model_that_never_commits() {
+        let stall = Duration::from_secs(300);
+        let ceiling = Duration::from_secs(3600);
+        // Still emitting deltas, but the backstop has run out.
+        assert_eq!(
+            planner_cut(
+                Duration::from_secs(1),
+                Duration::from_secs(3600),
+                stall,
+                ceiling
+            ),
+            Some(Cut::Ceiling)
+        );
+    }
+
+    #[test]
+    fn planner_timeout_message_names_the_stall_and_the_tools() {
+        let tools = vec!["board_query".to_owned(), "read".to_owned()];
+        let stalled = planner_timeout_message(
+            Cut::Stalled,
+            Duration::from_secs(300),
+            Duration::from_secs(3600),
+            &tools,
+        );
+        assert!(stalled.contains("no progress for 300s"), "{stalled}");
+        assert!(stalled.contains("board_query,read"), "{stalled}");
+        let quiet = planner_timeout_message(
+            Cut::Stalled,
+            Duration::from_secs(300),
+            Duration::from_secs(3600),
+            &[],
+        );
+        assert!(quiet.contains("tools used: none"), "{quiet}");
+    }
+
+    // Capability advertisements and warnings arrive on the same stream as real
+    // work; if they counted, a hung provider would look busy forever.
+    #[test]
+    fn only_work_counts_as_planner_progress() {
+        use agent::AgentEvent;
+        assert!(is_planner_progress(&AgentEvent::Delta {
+            item_id: "item".into(),
+            kind: agent::DeltaKind::AssistantText,
+            text: "x".into(),
+        }));
+        assert!(!is_planner_progress(&AgentEvent::RuntimeCapabilities {
+            capabilities: json!({}),
+        }));
+        assert!(!is_planner_progress(&AgentEvent::Warning {
+            message: "slow".into(),
+        }));
+        assert!(!is_planner_progress(&AgentEvent::SessionClosed {
+            reason: None,
+        }));
     }
 }

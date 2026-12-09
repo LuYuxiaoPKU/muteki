@@ -472,7 +472,7 @@ pub(super) async fn run(
                 graph.release_claims_for_finalize();
             }
             drop(graph);
-            finalize_coordinator(&state, &run_id, true, "solved", None).await;
+            finalize_coordinator(&state, &run_id, true, "solved", None, None).await;
             return;
         }
         if run_doc["status"].as_str() == Some("finished")
@@ -547,7 +547,15 @@ pub(super) async fn run(
                     );
                 }
                 drop(graph);
-                finalize_coordinator(&state, &run_id, false, "runtime_failure", None).await;
+                finalize_coordinator(
+                    &state,
+                    &run_id,
+                    false,
+                    "runtime_failure",
+                    None,
+                    Some(error.as_str()),
+                )
+                .await;
                 return;
             }
         };
@@ -578,7 +586,15 @@ pub(super) async fn run(
                 graph.release_claims_for_finalize();
             }
             drop(graph);
-            finalize_coordinator(&state, &run_id, false, "budget_exhausted", None).await;
+            finalize_coordinator(
+                &state,
+                &run_id,
+                false,
+                "budget_exhausted",
+                None,
+                Some("execution budget exhausted"),
+            )
+            .await;
             return;
         }
         if cost_budget > 0.0 && handle.cost_usage.lock().unwrap().total_usd >= cost_budget {
@@ -602,7 +618,15 @@ pub(super) async fn run(
                 graph.release_claims_for_finalize();
             }
             drop(graph);
-            finalize_coordinator(&state, &run_id, false, "budget_exhausted", None).await;
+            finalize_coordinator(
+                &state,
+                &run_id,
+                false,
+                "budget_exhausted",
+                None,
+                Some("cost budget exhausted"),
+            )
+            .await;
             return;
         }
 
@@ -777,8 +801,15 @@ pub(super) async fn run(
                         graph.release_claims_for_finalize();
                     }
                     drop(graph);
-                    finalize_coordinator(&state, &run_id, true, "solved", Some(&assign.solver_id))
-                        .await;
+                    finalize_coordinator(
+                        &state,
+                        &run_id,
+                        true,
+                        "solved",
+                        Some(&assign.solver_id),
+                        None,
+                    )
+                    .await;
                     return;
                 }
             }
@@ -825,6 +856,7 @@ pub(super) async fn run(
                     } else {
                         "coordinator: no verified flag"
                     },
+                    None,
                     None,
                 )
                 .await;
@@ -920,7 +952,15 @@ pub(super) async fn run(
                 graph.release_claims_for_finalize();
             }
             drop(graph);
-            finalize_coordinator(&state, &run_id, false, "budget_exhausted", None).await;
+            finalize_coordinator(
+                &state,
+                &run_id,
+                false,
+                "budget_exhausted",
+                None,
+                Some("worker budget exhausted"),
+            )
+            .await;
             return;
         }
 
@@ -1094,7 +1134,15 @@ pub(super) async fn run(
                                     graph.release_claims_for_finalize();
                                 }
                                 drop(graph);
-                                finalize_coordinator(&state, &run_id, true, "goal_met", None).await;
+                                finalize_coordinator(
+                                    &state,
+                                    &run_id,
+                                    true,
+                                    "goal_met",
+                                    None,
+                                    None,
+                                )
+                                .await;
                                 return;
                             }
                             emit_event(
@@ -1185,8 +1233,18 @@ pub(super) async fn run(
                                 graph.release_claims_for_finalize();
                             }
                             drop(graph);
-                            finalize_coordinator(&state, &run_id, false, "runtime_failure", None)
-                                .await;
+                            // The planner's own words, not an empty detail: a
+                            // Run that ends here has to say why.
+                            let detail: String = detail.chars().take(1000).collect();
+                            finalize_coordinator(
+                                &state,
+                                &run_id,
+                                false,
+                                "runtime_failure",
+                                None,
+                                Some(detail.as_str()),
+                            )
+                            .await;
                             return;
                         }
                         ctf_retry_at = Some(
@@ -1552,7 +1610,7 @@ pub(super) async fn run(
                 graph.release_claims_for_finalize();
             }
             drop(graph);
-            finalize_coordinator(&state, &run_id, is_solved, reason, None).await;
+            finalize_coordinator(&state, &run_id, is_solved, reason, None, None).await;
             return;
         }
     }
@@ -1564,6 +1622,7 @@ async fn finalize_coordinator(
     solved: bool,
     reason: &str,
     winner_solver: Option<&str>,
+    detail: Option<&str>,
 ) {
     let handle = state.runs.handle(state, run_id);
     if handle.draining.swap(false, Ordering::SeqCst) {
@@ -1667,7 +1726,7 @@ async fn finalize_coordinator(
         winner_solver,
         is_solved,
         &terminal_reason,
-        None,
+        detail,
     );
 }
 
@@ -1686,5 +1745,39 @@ mod tests {
         // Never zero: a pool without seats would stall the coordinator.
         assert_eq!(worker_limit(&json!({"max_workers": 0}), &settings), 3);
         assert_eq!(worker_limit(&json!({}), &json!({"max_workers": 0})), 3);
+    }
+
+    // A Run that died because the planner could not be reached used to record
+    // `reason: runtime_failure` with an empty detail, so nothing outside the
+    // event log said what happened. The reason now has to survive the terminal
+    // receipt, where both the Run record and the UI read it.
+    #[test]
+    fn a_planner_failure_reaches_the_run_finished_detail() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(directory.path().join("muteki.sqlite")).unwrap();
+        store
+            .put("system", "state_dir", &json!(directory.path()))
+            .unwrap();
+        let state = Arc::new(AppState::new(store));
+        let run_id = "run-planner-detail";
+        run::ensure_run_record(&state, run_id).unwrap();
+        let detail =
+            "PlannerTimeoutError: Pi Decide made no progress for 300s and did not commit a planner draft (tools used: board_query,read)";
+        run::mark_run_finished(
+            &state,
+            run_id,
+            None,
+            false,
+            "runtime_failure",
+            Some(detail),
+        );
+        let document = state.store.get("runs", run_id).unwrap().unwrap();
+        assert_eq!(document["outcome_reason"], "runtime_failure");
+        assert_eq!(document["outcome_detail"], detail);
+        let finished = run::read_jsonl_events(&state, run_id)
+            .into_iter()
+            .find(|event| event["event_type"] == "run.finished")
+            .expect("run.finished was not published");
+        assert_eq!(finished["payload"]["detail"], detail);
     }
 }
