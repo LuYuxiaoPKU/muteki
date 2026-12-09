@@ -152,6 +152,8 @@ if [ -z "${PI_KERNEL_SKILLS_OFF:-}" ] && [ -d "$pi_skills" ]; then
         case "$pi_skill_name" in
           ctf-tools) [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ] || continue ;;
           ctf-kb) [ -d "${PI_KERNEL_CTF_KB:-/home/luyx/ctf-kb}" ] || continue ;;
+          # The probe is only useful where the tree it probes exists.
+          host-toolchain) [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ] || continue ;;
         esac
         set -- --skill "$pi_skill" "$@"
       done

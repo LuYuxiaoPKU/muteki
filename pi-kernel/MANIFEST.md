@@ -251,24 +251,31 @@ back after a merge.
 ### K7 — Kernel-owned skills ship with the release
 
 - **files** `pi-kernel/skills/ctf-tools/**` *(new)*,
-  `pi-kernel/skills/ctf-kb/**` *(new)*, `pi-kernel/scripts/pi-build.sh` (copies
-  `pi-kernel/skills` to `extras/skills`), `pi-kernel/scripts/pi-sync.sh` (the
-  launcher passes `--skill <release>/extras/skills/<name>` for every skill there)
+  `pi-kernel/skills/ctf-kb/**` *(new)*,
+  `pi-kernel/skills/host-toolchain/**` *(new)*, `pi-kernel/scripts/pi-build.sh`
+  (copies `pi-kernel/skills` to `extras/skills`), `pi-kernel/scripts/pi-sync.sh`
+  (the launcher passes `--skill <release>/extras/skills/<name>` for every skill
+  there)
 - **kind** new + edit
 - **what** a skill this build owns is a directory under `pi-kernel/skills/`,
   copied into the release and loaded by the launcher with an explicit `--skill`
-  — which, like `--extension`, survives `--no-skills`. Two ship today:
+  — which, like `--extension`, survives `--no-skills`. Three ship today:
   `ctf-tools` (the machine's offline CTF toolchain: pwn/web/rev/crypto/forensics
-  entry points, activation, per-category playbooks) and `ctf-kb` (how the local
-  knowledge base is laid out, and which tree answers which question).
+  entry points, activation, per-category playbooks), `ctf-kb` (how the local
+  knowledge base is laid out, and which tree answers which question) and
+  `host-toolchain` (`scripts/probe.py` — a stdlib-only probe that reports which
+  described entry points actually resolve on this host, which are missing, and
+  which are reachable from several roots; the Step publishes the result as one
+  board Fact instead of rediscovering it every round).
 - **why** the toolchain exists on the host and was invisible to the agent: pi's
   own discovery only looks at the agent directory and the workspace, and the
   kernel's agent directory is deliberately kernel-owned (`MANIFEST.md` K4). A
   release-carried skill makes it part of the runtime instead of a machine
   configuration.
-- **host-bound** both skills describe `/home/luyx/ctf-*`, so the launcher
+- **host-bound** all three skills describe `/home/luyx/ctf-*`, so the launcher
   advertises each only when its directory exists (`PI_KERNEL_CTF_TOOLS` and
-  `PI_KERNEL_CTF_KB` relocate them, `PI_KERNEL_SKILLS_OFF=1` disables the whole
+  `PI_KERNEL_CTF_KB` relocate them, `host-toolchain` follows `ctf-tools`,
+  `PI_KERNEL_SKILLS_OFF=1` disables the whole
   set). The Worker image carries the files but neither host path; a corpus it
   does carry lives at `/home/kali/ctf-kb` and is reached through
   `knowledge_search` (K6), not through these skills.
