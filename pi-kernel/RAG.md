@@ -75,7 +75,7 @@ Measured with `pi-kernel/scripts/rag-probe.mjs` (heading-aware chunks of ~1.2 KB
 | This repo's markdown | 100 | 1,451 | 1.5 MB | 0.1–0.5 s | ~1 ms |
 | **This repo, whole project** (`rag/build-index.mjs`) | **3,508** | **52,932** | **107 MB** | **2.7 s** | — |
 | Same corpus, trigram tokenizer (for CJK) | 3,508 | 52,932 | 301 MB | 16 s | — |
-| **CTF knowledge base** (`/home/luyx/ctf-kb`, minus `wordlists`) | **165,263** | **1,186,386** | **2.23 GB** | **81 s** | — |
+| **CTF knowledge base** (`~/ctf-kb`, minus `wordlists`) | **165,263** | **1,186,386** | **2.23 GB** | **81 s** | — |
 | 74 MB synthetic markdown corpus (scaling probe) | 4,380 | 78,720 | 137 MB (1.94× text) | 5.0 s | ~31 ms |
 
 The whole-project index is what the build uses: 108 MB for a repository with
@@ -158,19 +158,19 @@ pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
 
 ### The CTF knowledge base
 
-`/home/luyx/ctf-kb` is a 6.2 GB offline CTF corpus (vulndb, pwn, web, crypto,
+`~/ctf-kb` is a 6.2 GB offline CTF corpus (vulndb, pwn, web, crypto,
 forensics, misc notes and cards, exploit collections). It is registered as a
 corpus rather than folded into the project index:
 
 ```bash
-pi-kernel/rag/install.sh --corpus ctf-kb=/home/luyx/ctf-kb:wordlists
+pi-kernel/rag/install.sh --corpus ctf-kb=~/ctf-kb:wordlists
 ```
 
 `wordlists` is skipped on purpose — 2.2 GB of brute-force lists is not reference
 material. What remains indexes to **165,263 files / 1,186,386 chunks / 2.23 GB
 in 81 s**, and stays a separate file: the project index does not pay for it, and
 either can be rebuilt alone. The tool answers `corpus: "ctf-kb"` from it, e.g.
-`ZipCrypto 明文攻击 bkcrack` → `/home/luyx/ctf-kb/misc/dsh/nullctf/ctf-skills/misc-forensics.md:259`,
+`ZipCrypto 明文攻击 bkcrack` → `~/ctf-kb/misc/dsh/nullctf/ctf-skills/misc-forensics.md:259`,
 a card whose first line is exactly that attack.
 
 A companion skill (`pi-kernel/skills/ctf-kb`) ships in the release and tells the
@@ -183,7 +183,7 @@ knowledge trees into `/home/kali/knowledge/index.sqlite` (label `worker`), and a
 `ctf-kb` stage adds this corpus:
 
 ```bash
-MUTEKI_CTF_KB=/home/luyx/ctf-kb docker/worker/build.sh   # default: ~/ctf-kb
+MUTEKI_CTF_KB=~/ctf-kb docker/worker/build.sh   # default: ~/ctf-kb
 WORKER_CTF_KB=0 docker/worker/build.sh                   # build without it
 ```
 
@@ -267,7 +267,7 @@ stays below ~0.5.
 pi-kernel/rag/install.sh
 pi-kernel/rag/install.sh --check          # is it current with HEAD?
 pi-kernel/rag/install.sh --force          # rebuild unconditionally
-pi-kernel/rag/install.sh --corpus ctf-kb=/home/luyx/ctf-kb:wordlists  # add a corpus
+pi-kernel/rag/install.sh --corpus ctf-kb=~/ctf-kb:wordlists  # add a corpus
 
 # measure a corpus standalone (kernel node, no dependencies)
 pi-kernel/pi-home/node/bin/node pi-kernel/scripts/rag-probe.mjs .

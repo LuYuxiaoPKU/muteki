@@ -1,12 +1,12 @@
 ---
 name: host-toolchain
-description: 本机工具链自检。在规划或动手前确认 skill 描述的 /home/luyx/ctf-* 路径在这台机器上是否成立、哪些入口实际缺失、哪些入口重复，并把结论作为一条 fact 记进棋盘。触发词：工具链、本机、环境、有没有装、缺什么、装了吗、command not found、ImportError、版本、冗余、重复入口、自检、探针、换机器。
+description: 本机工具链自检。在规划或动手前确认 skill 描述的 ~/ctf-* 路径在这台机器上是否成立、哪些入口实际缺失、哪些入口重复，并把结论作为一条 fact 记进棋盘。触发词：工具链、本机、环境、有没有装、缺什么、装了吗、command not found、ImportError、版本、冗余、重复入口、自检、探针、换机器。
 ---
 
 # 宿主工具链自检
 
 > 本 skill 随内核发布（`pi-kernel/skills/host-toolchain`），由 `pi-home/bin/pi` 启动器以 `--skill` 加载；
-> 只有宿主存在 `/home/luyx/ctf-tools` 时才会被广告出来（`PI_KERNEL_CTF_TOOLS` 可改指向）。
+> 只有宿主存在 `~/ctf-tools` 时才会被广告出来（`PI_KERNEL_CTF_TOOLS` 可改指向）。
 
 ## 为什么要有它
 
@@ -25,8 +25,8 @@ description: 本机工具链自检。在规划或动手前确认 skill 描述的
 探针只用标准库，不联网、不写文件、不触发工具有副作用的动作，通常 0.1s 内返回：
 
 ```bash
-probe=$(ls /home/luyx/muteki-pi/pi-kernel/pi-home/install/releases/*/extras/skills/host-toolchain/scripts/probe.py 2>/dev/null | tail -1)
-[ -n "$probe" ] || probe=/home/luyx/muteki-pi/pi-kernel/skills/host-toolchain/scripts/probe.py
+probe=$(ls ~/muteki-pi/pi-kernel/pi-home/install/releases/*/extras/skills/host-toolchain/scripts/probe.py 2>/dev/null | tail -1)
+[ -n "$probe" ] || probe=~/muteki-pi/pi-kernel/skills/host-toolchain/scripts/probe.py
 
 python3 "$probe" --summary     # 一行结论，先自己看
 python3 "$probe"               # 完整 JSON，作为 fact 的证据
@@ -72,4 +72,4 @@ python3 "$MUTEKI_BLACKBOARD_SCRIPT" submit-fact \
 - `feasibility.missing` 非空 → 不要假设这些工具可用。计划里要么换 `where` 里存在的等价入口，要么先补装再重探，并在 fact 里写清补装了什么。
 - `redundancy` 里的条目不是第二份工具。取 `where[0]`（`bin/` 优先），规划覆盖度时别重复计数。
 - `roots` 里某项 `present: false` → 对应 skill 在本机不可用（启动器也不会广告它），不要引用它的路径，改走 `knowledge_search` 或手工方案。
-- 探针只证明"能解析到"，不证明"能跑通"。关键一步仍要在真实命令里验证，尤其是需要 `ctf-env` 里 Python 包的场景：`source /home/luyx/ctf-tools/activate.sh` 之后再调用。
+- 探针只证明"能解析到"，不证明"能跑通"。关键一步仍要在真实命令里验证，尤其是需要 `ctf-env` 里 Python 包的场景：`source ~/ctf-tools/activate.sh` 之后再调用。

@@ -8774,6 +8774,30 @@ mod tests {
     }
 
     #[test]
+    fn a_followup_gives_up_on_silence_rather_than_on_elapsed_time() {
+        // A follow-up used to be cut at a fixed wall clock, so a model that was
+        // still reasoning at the limit was reported as a failure. Only silence
+        // ends a request now; the ceiling stays as a backstop.
+        use std::time::Duration;
+        let (stall, ceiling) = (Duration::from_secs(180), Duration::from_secs(3600));
+        // Still working after 900 s: no cut.
+        assert_eq!(
+            followup::followup_cut(Duration::from_secs(4), Duration::from_secs(900), stall, ceiling),
+            None
+        );
+        // Silent past the window: stopped.
+        assert_eq!(
+            followup::followup_cut(Duration::from_secs(181), Duration::from_secs(200), stall, ceiling),
+            Some(followup::Cut::Stalled)
+        );
+        // Output trickling but never finishing: the ceiling still applies.
+        assert_eq!(
+            followup::followup_cut(Duration::from_secs(4), Duration::from_secs(3600), stall, ceiling),
+            Some(followup::Cut::Ceiling)
+        );
+    }
+
+    #[test]
     fn manual_progress_refresh_repairs_a_stored_inverted_source_range() {
         let (_dir, state) = test_state();
         let run_id = "run-progress-inverted";

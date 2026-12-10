@@ -79,9 +79,22 @@ struct Job {
     id: String,
     kind: String,
     started: std::time::Instant,
+    /// When the transport last showed real work: a delta, a tool item, a
+    /// finished request. The heartbeat below writes UI progress every 10 s and
+    /// deliberately does not touch this — counting it would let a wedged model
+    /// look alive forever.
+    activity: Arc<Mutex<std::time::Instant>>,
     tx: mpsc::UnboundedSender<Value>,
 }
 impl Job {
+    /// Record that the model or a tool advanced.
+    fn touch(&self) {
+        *self.activity.lock().unwrap() = std::time::Instant::now();
+    }
+    /// How long the request has been silent.
+    fn idle(&self) -> Duration {
+        self.activity.lock().unwrap().elapsed()
+    }
     async fn publish(&self, event: &str, mut payload: Value) -> Result<(), Failure> {
         let h = self.state.runs.handle(&self.state, &self.run);
         let _lock = h.delete_lock.lock().await;
@@ -140,9 +153,11 @@ impl Job {
         self.publish("followup.progress",json!({"phase":phase,"tool_name":tool,"summary":summary,"turn":turn,"elapsed_ms":self.started.elapsed().as_millis()})).await
     }
     async fn tool(&self, name: &str, args: &Value, turn: u64) -> Result<Value, Failure> {
+        self.touch();
         self.progress("investigating", Some(name), "Reading evidence", turn)
             .await?;
         let result = readonly::query(&self.state, &self.run, name, args);
+        self.touch();
         self.progress(
             "investigating",
             Some(name),
@@ -534,6 +549,7 @@ async fn admit_inner(
         id: id.clone(),
         kind: kind.into(),
         started: std::time::Instant::now(),
+        activity: Arc::new(Mutex::new(std::time::Instant::now())),
         tx,
     };
     job.budget(&settings)?;
@@ -590,6 +606,30 @@ async fn admit_inner(
     Ok((row,rx))
 }
 
+/// Backstop for a request that keeps trickling progress without ever answering.
+/// A follow-up reads evidence the run already produced, so an hour is well past
+/// the point where more time could help.
+const FOLLOWUP_CEILING: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cut {
+    Stalled,
+    Ceiling,
+}
+
+/// Why a follow-up should be abandoned, if it should. The window is measured in
+/// silence, not elapsed time: a model that is reasoning and a tool that is still
+/// running are both work.
+pub(super) fn followup_cut(idle: Duration, elapsed: Duration, stall: Duration, ceiling: Duration) -> Option<Cut> {
+    if idle >= stall {
+        Some(Cut::Stalled)
+    } else if elapsed >= ceiling {
+        Some(Cut::Ceiling)
+    } else {
+        None
+    }
+}
+
 async fn run_job(
     job: Job,
     selected: transport::FollowupModelTransport,
@@ -597,11 +637,23 @@ async fn run_job(
     settings: Value,
     timeout: u64,
 ) {
-    let execution=tokio::time::timeout(Duration::from_secs(timeout),selected.execute(&job,&prompt,&settings));tokio::pin!(execution);
+    // `timeout` is a stall window, not a wall clock.
+    let stall=Duration::from_secs(timeout);
+    let execution=selected.execute(&job,&prompt,&settings);tokio::pin!(execution);
     let mut heartbeat=tokio::time::interval(Duration::from_secs(10));heartbeat.tick().await;
+    let mut watchdog=tokio::time::interval(Duration::from_secs(1));watchdog.tick().await;
     let result=loop{tokio::select!{
-        result=&mut execution=>break result.unwrap_or_else(|_|Err(Failure::new("budget_exhausted","Auxiliary request time budget exhausted"))),
+        result=&mut execution=>break result,
         _=heartbeat.tick()=>{if let Err(e)=job.progress("investigating",None,"Waiting for model or tool response",0).await{break Err(e);}}
+        _=watchdog.tick()=>{
+            let idle=job.idle();let elapsed=job.started.elapsed();
+            if let Some(cut)=followup_cut(idle,elapsed,stall,FOLLOWUP_CEILING){
+                break Err(match cut{
+                    Cut::Stalled=>Failure::new("no_progress",format!("No progress for {} s of a {} s window ({} s total): model or tool output stopped.",idle.as_secs(),timeout,elapsed.as_secs())),
+                    Cut::Ceiling=>Failure::new("budget_exhausted",format!("Auxiliary request reached the {} s ceiling without finishing and was abandoned.",FOLLOWUP_CEILING.as_secs())),
+                });
+            }
+        }
     }};
     if let Err(e)=finish(&job,result).await{tracing::error!(code=e.code,error=e.message,job=job.id,"Followup settlement failed");}
 }

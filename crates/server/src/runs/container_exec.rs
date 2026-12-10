@@ -3008,6 +3008,14 @@ pub async fn prepare_container_worker_env(
                 definition[target] = value.clone();
             }
         }
+        // Only the planner passes this, and only it needs the ceiling: everything
+        // else in the run waits on the planner's next answer.
+        let output_cap = extra_env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == credentials::MAX_OUTPUT_TOKENS_ENV)
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok());
+        credentials::cap_max_tokens(&mut definition, output_cap);
         let models = json!({"providers": {"muteki": {
             "baseUrl": rewrite_localhost_url(&account.base_url),
             "api": "openai-completions",

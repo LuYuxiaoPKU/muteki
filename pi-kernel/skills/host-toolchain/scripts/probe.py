@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Report which host tools this machine actually has.
 
-The kernel skills describe a toolchain by absolute path (`/home/luyx/ctf-tools`,
-`/home/luyx/ctf-kb`). Those descriptions are only true on a host that carries
-them, so a Step that plans to rely on one has to be able to check first instead
-of discovering `command not found` mid-command.
+The kernel skills describe a toolchain by a path under the home directory
+(`~/ctf-tools`, `~/ctf-kb`). Those descriptions are only true on a host that
+carries them, so a Step that plans to rely on one has to be able to check
+instead of discovering `command not found` mid-command.
 
 Output is a stable JSON manifest: `muteki.host-toolchain.v1`. It is the body of
 the Fact a Step publishes to the board, and the reason a later Step does not
@@ -64,9 +64,17 @@ VERSION_ARGS = {
 
 
 def roots():
+    """Toolchain roots, relative to the home of whoever runs the probe.
+
+    `~` rather than a literal path: the same skill has to describe a host
+    checkout and a Worker image, and the account name is nobody's business in a
+    published repository.
+    """
     return {
-        "ctf-tools": os.environ.get("PI_KERNEL_CTF_TOOLS", "/home/luyx/ctf-tools"),
-        "ctf-kb": os.environ.get("PI_KERNEL_CTF_KB", "/home/luyx/ctf-kb"),
+        "ctf-tools": os.environ.get(
+            "PI_KERNEL_CTF_TOOLS", os.path.expanduser("~/ctf-tools")
+        ),
+        "ctf-kb": os.environ.get("PI_KERNEL_CTF_KB", os.path.expanduser("~/ctf-kb")),
     }
 
 
@@ -149,7 +157,9 @@ def build(with_versions):
     return {
         "schema": SCHEMA,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "host": os.uname().nodename,
+        # No hostname: the manifest becomes a Fact, and Facts get copied into
+        # artifacts, reports and repositories. `generated_at` is enough to tell
+        # two probes apart.
         "roots": {
             "ctf-tools": {
                 "path": tools_root,

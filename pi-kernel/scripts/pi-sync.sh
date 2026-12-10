@@ -138,7 +138,7 @@ if [ -z "${PI_KERNEL_RAG_OFF:-}" ] && [ -f "$pi_rag_ext" ]; then
 fi
 # Kernel-owned skills travel in the same release. A skill that describes a host
 # path is advertised only where that path exists: the Worker image carries the
-# files but not a host's /home/luyx/ctf-*, and a skill pointing at nothing is
+# files but not a host's $HOME/ctf-*, and a skill pointing at nothing is
 # noise. PI_KERNEL_CTF_TOOLS / PI_KERNEL_CTF_KB relocate the two host ones.
 pi_skills=$pi_kernel_home/install/releases/$pi_current_version/extras/skills
 if [ -z "${PI_KERNEL_SKILLS_OFF:-}" ] && [ -d "$pi_skills" ]; then
@@ -150,10 +150,10 @@ if [ -z "${PI_KERNEL_SKILLS_OFF:-}" ] && [ -d "$pi_skills" ]; then
         pi_skill_name=${pi_skill%/}
         pi_skill_name=${pi_skill_name##*/}
         case "$pi_skill_name" in
-          ctf-tools) [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ] || continue ;;
-          ctf-kb) [ -d "${PI_KERNEL_CTF_KB:-/home/luyx/ctf-kb}" ] || continue ;;
+          ctf-tools) [ -d "${PI_KERNEL_CTF_TOOLS:-$HOME/ctf-tools}" ] || continue ;;
+          ctf-kb) [ -d "${PI_KERNEL_CTF_KB:-$HOME/ctf-kb}" ] || continue ;;
           # The probe is only useful where the tree it probes exists.
-          host-toolchain) [ -d "${PI_KERNEL_CTF_TOOLS:-/home/luyx/ctf-tools}" ] || continue ;;
+          host-toolchain) [ -d "${PI_KERNEL_CTF_TOOLS:-$HOME/ctf-tools}" ] || continue ;;
         esac
         set -- --skill "$pi_skill" "$@"
       done

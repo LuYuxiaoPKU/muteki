@@ -1,11 +1,11 @@
 # 分题型速查
 
-以下命令按本机 2026-12-01 的 `/home/luyx/ctf-tools` 布局改写，入口与版本已实测；具体利用链仍需按题复测。约定：
+以下命令按本机 2026-12-01 的 `~/ctf-tools` 布局改写，入口与版本已实测；具体利用链仍需按题复测。约定：
 
 ```bash
-CTF=/home/luyx/ctf-tools
+CTF=~/ctf-tools
 source $CTF/activate.sh >/dev/null 2>&1
-WL=/home/luyx/ctf-kb/wordlists
+WL=~/ctf-kb/wordlists
 WORK=$(mktemp -d /tmp/ctf.XXXXXXXX)   # 每题一个干净目录
 ```
 
@@ -93,12 +93,12 @@ r2 -q -e scr.color=0 -c 'aaa; s main; pdf' ./chall
 
 # Ghidra headless 反编译（自带 DecompileAll.java，见 scripts/）
 ghidra-analyze $WORK/proj p1 -import "$PWD/chall" \
-  -scriptPath /home/luyx/ctf-skills/ctf-tools/scripts \
+  -scriptPath ~/ctf-skills/ctf-tools/scripts \
   -postScript DecompileAll.java $WORK/all.c
 
 # 工程已建好，只想重跑反编译
 ghidra-analyze $WORK/proj p1 -process chall -noanalysis \
-  -scriptPath /home/luyx/ctf-skills/ctf-tools/scripts \
+  -scriptPath ~/ctf-skills/ctf-tools/scripts \
   -postScript DecompileAll.java $WORK/all.c
 ```
 
@@ -334,9 +334,9 @@ hydra -L users.txt -P $WL/rockyou/rockyou.txt ssh://10.0.0.20
 
 | 症状 | 原因 | 处理 |
 |---|---|---|
-| `command not found`（`pwn`、`ffuf`、`sqlmap`…） | 没激活，或新 shell 丢了 PATH | `source /home/luyx/ctf-tools/activate.sh`；每次 Bash 调用都要重新 source |
+| `command not found`（`pwn`、`ffuf`、`sqlmap`…） | 没激活，或新 shell 丢了 PATH | `source ~/ctf-tools/activate.sh`；每次 Bash 调用都要重新 source |
 | `ModuleNotFoundError` 明明装了包 | 用了宿主 python，或自己设了 `PYTHONPATH` | 用激活后的 `python -I` / `$CTF/ctf-env/bin/python -I`；不要手工设 `PYTHONPATH` |
-| `gdb-pwndbg` 起来是裸 gdb、`import pwndbg` 失败 | pwndbg 的 `.venv` 依赖损坏或版本不匹配 | 在 pwndbg 目录重跑 `uv sync --python /home/luyx/ctf-tools/ctf-env/bin/python`；急用先 `gdb-gef` / `gdb-peda` |
+| `gdb-pwndbg` 起来是裸 gdb、`import pwndbg` 失败 | pwndbg 的 `.venv` 依赖损坏或版本不匹配 | 在 pwndbg 目录重跑 `uv sync --python ~/ctf-tools/ctf-env/bin/python`；急用先 `gdb-gef` / `gdb-peda` |
 | `gdb-gef` 启动打 `Error while writing index for ... '/tmp/gef'` | GEF `setup()` 里 `save gdb-index '{tempdir}'` 多了一层引号 | 无害，忽略；`vmmap` 等命令照常工作 |
 | `gdb-gef -ex start` 停在 `_start` 而不是 `main` | gef 的 `start` 是 `entry-break` 别名 | 要停在 main 用 `-ex 'break main' -ex run` |
 | `gdb-*-batch` 里 `vmmap` 报 `The program is not being run.` | 用了 `-ex run`，程序跑完退出了 | 批量看内存用 `-ex start`；看崩溃现场用 `-ex run -ex bt` |

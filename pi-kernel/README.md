@@ -92,7 +92,7 @@ pi-kernel/scripts/pi-build.sh                # build that source into pi-home/ (
 pi-kernel/scripts/pi-sync.sh                 # same, via the default entry point; switch/registry fallbacks
 pi-kernel/scripts/pi-node.sh --use <dir>     # carry a Node runtime inside pi-home (for bundles)
 pi-kernel/rag/install.sh                     # build/refresh the knowledge indexes
-pi-kernel/rag/install.sh --corpus ctf-kb=/home/luyx/ctf-kb:wordlists  # add a corpus
+pi-kernel/rag/install.sh --corpus ctf-kb=~/ctf-kb:wordlists  # add a corpus
 pi-kernel/compat/probe.sh                    # is this Pi compatible with the adapter?
 pi-kernel/compat/smoke.sh                    # does the kernel pi complete a turn?
 pi-kernel/compat/e2e.py                      # does the server drive it end to end?

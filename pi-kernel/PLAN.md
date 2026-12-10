@@ -16,13 +16,13 @@
 >    `PI_CODING_AGENT_DIR` 下的自有目录；发布包（web / macOS）携带运行时，
 >    `scripts/pi-node.sh` 可把 Node 也一并纳入。
 
-> 目标仓库：`/home/luyx/muteki-pi`　源仓库：`/home/luyx/muteki/muteki`
+> 目标仓库：`~/muteki-pi`　源仓库：`~/muteki/muteki`
 
 ## 0. 勘察结论（已验证，非推测）
 
 | 项 | 结论 |
 |---|---|
-| 源码位置 | `/home/luyx/muteki/muteki`（不是 `muteki/` 顶层，顶层只是外壳） |
+| 源码位置 | `~/muteki/muteki`（不是 `muteki/` 顶层，顶层只是外壳） |
 | git | `origin=LuYuxiaoPKU/muteki`、`upstream=FishCodeTech/muteki`，分支 `main` 干净，HEAD `91aca69` |
 | 工作树 | 14G，其中 `.state`/`.cache` ≈ 12G，git 跟踪内容 1.4G + `.git` 71M |
 | 规模 | Rust 415 文件 / 32.3 万行；`crates/server/src` 14M；前端 React+TSX（`apps/frontend`） |
@@ -30,13 +30,13 @@
 | 引擎抽象 | descriptor 驱动：`crates/server/src/agent_runtime/descriptors.json` 共 **11 个引擎**：codex / claude / cursor / grok / opencode / **pi** / kimi / omp / devin / droid / agy |
 | 引擎接入层 | `native_drivers.rs` + `native_drivers/*`（agy/cursor_sdk/droid/kimi/omp/opencode）、`catalog.rs`、`translate.rs`、`credentials.rs`、`host_login.rs`、`version_policy.rs` |
 | vendored 上游 | `vendor/upstream-tcode`（Tryanks/tcode 的 agent/core/protocol/term）、`vendor/upstream-nsh`，被 git 跟踪（698 文件） |
-| 本机 pi | **1.7.0**，托管安装 `/home/luyx/.pi/agent/install/releases/1.7.0`，包 `@earendil-works/pi-coding-agent` 28M，带 `dist/index.js` SDK 与 `./rpc-entry` |
+| 本机 pi | **1.7.0**，托管安装 `~/.pi/agent/install/releases/1.7.0`，包 `@earendil-works/pi-coding-agent` 28M，带 `dist/index.js` SDK 与 `./rpc-entry` |
 
 结论：内核 pi 不需要再造，要做的三件事是 **① 单一引擎化 ② 接入指向内部 pi ③ 让两条上游的跟进成本降下来**。
 
 ## 1. 目标拆解
 
-- **A 落地**：把源仓库整份复制到 `/home/luyx/muteki-pi`，保留 `.git`、完整历史、双 remote。
+- **A 落地**：把源仓库整份复制到 `~/muteki-pi`，保留 `.git`、完整历史、双 remote。
 - **B 单一内核**：只留 pi，删掉其余 agent 的接入入口与实现。
 - **C 双上游低摩擦**：`LuYuxiaoPKU/muteki ← FishCodeTech/muteki` 与 `pi 1.x` 都能低成本跟进。
 
@@ -51,7 +51,7 @@
 ## 2. 目录与分支
 
 ```
-/home/luyx/muteki-pi/
+~/muteki-pi/
 ├── .git/                     # 完整历史，origin/upstream 双 remote
 ├── (muteki 原样内容)
 └── pi-kernel/                # 新增：我们自己的全部资产（不碰上游目录）

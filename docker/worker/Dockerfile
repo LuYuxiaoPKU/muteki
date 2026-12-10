@@ -145,6 +145,11 @@ COPY --from=knowledge /home/kali/KNOWLEDGE_INDEX.txt /home/kali/KNOWLEDGE_INDEX.
 COPY --from=knowledge /home/kali/knowledge/ /home/kali/knowledge/
 COPY --from=ctf-kb /home/kali/ctf-kb/ /home/kali/ctf-kb/
 COPY --from=ctf-kb /home/kali/knowledge/ /home/kali/knowledge/
+# The kernel `ctf-kb` skill describes a knowledge base and is advertised only
+# where one exists. A Worker's HOME is its workspace, not /home/kali, so the
+# launcher's `~` default cannot find the baked tree; name it here instead. With
+# no ctf-kb stage the directory is absent and the launcher keeps the skill out.
+ENV PI_KERNEL_CTF_KB=/home/kali/ctf-kb
 COPY --from=knowledge /opt/muteki/knowledge-commits.tsv /opt/muteki/knowledge-commits.tsv
 COPY --from=knowledge /usr/share/wordlists/ctf-micro/ /usr/share/wordlists/ctf-micro/
 # The kernel agent's retrieval tool reads the baked corpus indexes: the fetched

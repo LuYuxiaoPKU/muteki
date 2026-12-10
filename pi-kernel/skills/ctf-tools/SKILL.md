@@ -8,7 +8,7 @@ description: 本机离线 CTF 工具集的调用手册。做题需要跑 pwn/web
 > 本 skill 随内核发布（`pi-kernel/skills/ctf-tools`），由 `pi-home/bin/pi` 启动器以 `--skill` 加载；
 > 文中的路径描述的是本机工具链，换机器时按实际安装位置调整。
 
-根目录 `/home/luyx/ctf-tools/`；安装细节与完整清单见 `/home/luyx/ctf-tools/README.md`。
+根目录 `~/ctf-tools/`；安装细节与完整清单见 `~/ctf-tools/README.md`。
 
 入口分四处：
 
@@ -22,12 +22,12 @@ description: 本机离线 CTF 工具集的调用手册。做题需要跑 pwn/web
 ## 先激活
 
 ```bash
-source /home/luyx/ctf-tools/activate.sh
+source ~/ctf-tools/activate.sh
 ```
 
 它做四件事：`conda activate ctf-env`；PATH 前置 `bin/`、Ruby gems、`go/bin`；设置 `GEM_HOME` / `GOPATH`；**unset `PYTHONPATH`**。激活后 `pwn`、`checksec`、`sage`、`ffuf`、`nuclei`、`ghidra`、`RsaCtfTool` 等直接可用。
 
-每次 shell 调用都是新 shell（Agent 每次调用都是独立进程），激活不跨调用保留。要么每条命令前 `source /home/luyx/ctf-tools/activate.sh >/dev/null 2>&1 && <命令>`，要么直接用 `$CTF/bin/<命令>` / `$CTF/ctf-env/bin/<命令>` 绝对路径。
+每次 shell 调用都是新 shell（Agent 每次调用都是独立进程），激活不跨调用保留。要么每条命令前 `source ~/ctf-tools/activate.sh >/dev/null 2>&1 && <命令>`，要么直接用 `$CTF/bin/<命令>` / `$CTF/ctf-env/bin/<命令>` 绝对路径。
 
 常用入口已软链到 `~/.local/bin`（实测 52 个指向 ctf-tools），不激活也能用 `one_gadget`、`ffuf`、`nuclei`、`radare2`、`feroxbuster`、`ghidra-analyze`、`medusa`、`dc3dd`、`outguess`、`searchsploit` 等。但 `pycdc`、`RsaCtfTool`、`jwt_tool`、`ysoserial`、`responder`、`certipy` 只在 `bin/` 里，要么激活，要么用绝对路径。**`sqlmap` / `vol` / `binwalk` 一定先激活**：不激活会落到 `~/.local/bin` 的旧包装器，版本不同，`binwalk` 还可能报 capstone 错。
 
@@ -47,14 +47,14 @@ sage --version
 环境自检：
 
 ```bash
-bash /home/luyx/ctf-skills/ctf-tools/scripts/ctf-doctor.sh
+bash ~/ctf-skills/ctf-tools/scripts/ctf-doctor.sh
 ```
 
 脚本会自己 source `activate.sh` 再检查入口、Python 包、`tools/`、字典与 gdb 插件；报“环境可用”才表示激活链完整。
 
 ## Python 与包
 
-- 唯一受支持的 Python：`/home/luyx/ctf-tools/ctf-env/bin/python`（3.12.16）；激活后就是 `python`。
+- 唯一受支持的 Python：`~/ctf-tools/ctf-env/bin/python`（3.12.16）；激活后就是 `python`。
 - 没有 `venv/`，没有 `env.sh`；不要设置全局 `PYTHONPATH`（`activate.sh` 会 unset）。
 - 读附件用 `python -I`。包在 ctf-env 的 site-packages 里，不依赖 `PYTHONPATH`，所以 `-I` 不影响 import。
 
@@ -97,7 +97,7 @@ python -I /path/to/your/script.py ./attachment
 | `go/bin/` | 37 个 Go 工具 |
 | `tools/` | 独立二进制/源码：Ghidra 12.2、ZAP 2.17.1、Burp 2026.11.2、radare2 6.2.6、feroxbuster、stegseek、dex2jar、pspy、pwninit、medusa、outguess、dc3dd、pycdc、RsaCtfTool、jwt_tool、ysoserial、whatweb、gdb 插件、exploitdb |
 | `activate.sh` | 唯一入口 |
-| 字典/模板 | 在 `/home/luyx/ctf-kb/` 与 `~/nuclei-templates`，不在 ctf-tools 内 |
+| 字典/模板 | 在 `~/ctf-kb/` 与 `~/nuclei-templates`，不在 ctf-tools 内 |
 
 `bin/` 的 wrapper 分几类，坏了先看指向：
 
@@ -112,14 +112,14 @@ python -I /path/to/your/script.py ./attachment
 ## 字典 / 模板
 
 ```bash
-WL=/home/luyx/ctf-kb/wordlists
+WL=~/ctf-kb/wordlists
 $WL/rockyou/rockyou.txt                                   # 14,344,392 行
 $WL/SecLists/Discovery/Web-Content/common.txt
 $WL/SecLists/Discovery/Web-Content/raft-medium-directories.txt
 $WL/ctf-micro/                                            # CTF 定向精简字典
 ```
 
-nuclei 模板默认目录 `~/nuclei-templates`（约 1.4 万，已软链到 `.dsh` toolkit）；知识库里另有一份 `/home/luyx/ctf-kb/web/nuclei-templates/`。
+nuclei 模板默认目录 `~/nuclei-templates`（约 1.4 万，已软链到 `.dsh` toolkit）；知识库里另有一份 `~/ctf-kb/web/nuclei-templates/`。
 
 ## 已知不可用 / 需注意
 

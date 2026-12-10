@@ -1177,6 +1177,16 @@ pub(crate) async fn run_mode(
         accounts_dir: handle.host_accounts_dir.clone(),
         armed: true,
     };
+    // The container writes its provider table before the rest of the environment
+    // is applied, so the ceiling travels as an extra environment entry.
+    let cap_env: Vec<(String, String)> = credentials::planner_output_cap(&selection.settings)
+        .map(|tokens| {
+            vec![(
+                credentials::MAX_OUTPUT_TOKENS_ENV.to_owned(),
+                tokens.to_string(),
+            )]
+        })
+        .unwrap_or_default();
     let result = async {
         let (mut env, _) = container_exec::prepare_container_worker_env(
             &state,
@@ -1185,7 +1195,7 @@ pub(crate) async fn run_mode(
             "pi",
             &format!("account:{}", selection.account_id),
             Some(&selection.model),
-            &[],
+            &cap_env,
         )
         .await
         .map_err(|error| Failure::new("PlannerCredentialError", error.message, String::new()))?;
@@ -1539,12 +1549,16 @@ async fn run_local(
     let descriptor = crate::agent_runtime::descriptors::find("pi")
         .ok_or_else(|| fail("Pi descriptor missing".into()))?;
     let credential_id = format!("account:{}", selection.account_id);
-    let credential = credentials::resolve(
+    // Every other part of a run waits on this seat, so its single response is
+    // bounded: a planning round that thinks for tens of thousands of tokens is
+    // not slow, it is unbounded, and no clock can make it useful.
+    let credential = credentials::resolve_capped(
         &state.store,
         &native_chat::state_dir(&state),
         descriptor,
         &credential_id,
         Some(&selection.model),
+        credentials::planner_output_cap(&selection.settings),
     )
     .await
     .map_err(|error| fail(error.message))?;

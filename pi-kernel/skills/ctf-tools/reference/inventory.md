@@ -1,6 +1,6 @@
 # 工具清单（2026-12-01 本机实测；2026-12-03 补装 bkcrack/php/yara/john jumbo）
 
-根目录 `/home/luyx/ctf-tools/`。入口分四处：
+根目录 `~/ctf-tools/`。入口分四处：
 
 | 位置 | 数量 | 说明 |
 |---|---|---|
@@ -9,7 +9,7 @@
 | `ctf-env/bin/` | 338 个 pip 包 | Python console scripts（pwntools、impacket、sqlmap…） |
 | 宿主 | — | `~/.local/bin`、`~/.dsh/redteam/toolkit`（rizin、hashcat、nmap、hydra…；`john` 已改由 `bin/john` 提供 jumbo） |
 
-使用前 `source /home/luyx/ctf-tools/activate.sh`。版本随安装更新，精确值以 `--version` / `-V` 实测为准。
+使用前 `source ~/ctf-tools/activate.sh`。版本随安装更新，精确值以 `--version` / `-V` 实测为准。
 
 ---
 
@@ -42,10 +42,10 @@
 | `searchsploit` | `tools/exploitdb/searchsploit` | ExploitDB 2026-11-24 快照 |
 | `bkcrack` | 预编译二进制（GitHub v1.8.1，Linux x86_64） | 1.8.1；ZipCrypto 已知明文攻击，`-C/-c/-p` 与 `-k/-D` 已实测 |
 | `php` / `php8.3` | 静态构建（static-php-cli 8.3.32） | 8.3.32，含 openssl、zip、pdo_sqlite、redis、gd、gmp 等扩展 |
-| `yara` / `yarac` | Debian 4.5.2 解包，rpath 指向 `/home/luyx/ctf-tools/yara/usr/lib/x86_64-linux-gnu` | 4.5.2；规则编译与扫描已实测 |
+| `yara` / `yarac` | Debian 4.5.2 解包，rpath 指向 `~/ctf-tools/yara/usr/lib/x86_64-linux-gnu` | 4.5.2；规则编译与扫描已实测 |
 | `john` | 解包 Kali `john` + `john-data`，wrapper 选 `john-avx2-omp` 并加载本地 `john/etc/john.local.conf` | 1.9.0-jumbo-1+bleeding-ea6b98c（AVX2/OMP）；`~/.local/bin/john` 仍是非 jumbo 1.9.0 |
 | `zip2john` / `rar2john` / `keepass2john` / `bitlocker2john` / `dmg2john` / `hccap2john` / `putty2john` / `racf2john` / `uaf2john` / `vncpcap2john` / `wpapcap2john` | 同一 jumbo 二进制的 argv0 分发 wrapper | 与 `john` 同版本；`zip2john` 生成 `$pkzip$` 哈希并交给 `john` 已实测 |
-| `responder` | 先 `cd /home/luyx/ctf-kb/exploits/responder`，再 `ctf-env/bin/python Responder.py` | 3.2.2.0（源码在 KB） |
+| `responder` | 先 `cd ~/ctf-kb/exploits/responder`，再 `ctf-env/bin/python Responder.py` | 3.2.2.0（源码在 KB） |
 | `medusa` | `tools/medusa/bin/medusa` | 2.3；SSH 模块未启用，用 `hydra` |
 | `dc3dd` | `tools/kali-debs/dc3dd/usr/bin/dc3dd` | 自报 7.2.646（Kali 包 7.3） |
 | `pspy32` / `pspy64` | `tools/pspy/pspy*` | 无版本号 |

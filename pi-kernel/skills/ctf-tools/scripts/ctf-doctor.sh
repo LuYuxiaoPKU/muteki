@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ctf-tools 环境自检。只读、无副作用，约 10 秒。
-# 用法: bash /home/luyx/ctf-skills/ctf-tools/scripts/ctf-doctor.sh
+# 用法: bash $HOME/ctf-skills/ctf-tools/scripts/ctf-doctor.sh
 # 可用 CTF_TOOLKIT / CTF_KB 覆盖默认根路径。
 set -u
-T=${CTF_TOOLKIT:-/home/luyx/ctf-tools}
-KB=${CTF_KB:-/home/luyx/ctf-kb}
+T=${CTF_TOOLKIT:-$HOME/ctf-tools}
+KB=${CTF_KB:-$HOME/ctf-kb}
 A="$T/activate.sh"
 fail=0
 

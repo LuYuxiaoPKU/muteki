@@ -556,6 +556,36 @@ pub(crate) fn runtime_model_image_input(
     None
 }
 
+/// A single response from a model with no output ceiling can run for tens of
+/// thousands of reasoning tokens. Nothing else can proceed until it answers, so
+/// no timeout can rescue the turn: the request itself has to be bounded. This is
+/// the ceiling a planner turn gets when the profile does not name one.
+pub(crate) const PLANNER_OUTPUT_TOKENS: u64 = 32_768;
+
+/// Environment a caller uses to bound one agent's per-response output. It travels
+/// with `extra_env` into a Worker container, where the provider table is written
+/// before the rest of the environment is applied.
+pub(crate) const MAX_OUTPUT_TOKENS_ENV: &str = "MUTEKI_PI_MAX_OUTPUT_TOKENS";
+
+/// The planner seat's per-turn output ceiling. `llm_profiles.planner.max_output_tokens`
+/// overrides it, and an explicit `0` means no ceiling.
+pub(crate) fn planner_output_cap(settings: &Value) -> Option<u64> {
+    match settings["llm_profiles"]["planner"]["max_output_tokens"].as_u64() {
+        Some(0) => None,
+        Some(tokens) => Some(tokens),
+        None => Some(PLANNER_OUTPUT_TOKENS),
+    }
+}
+
+/// Clamp a model definition's `maxTokens`, never raising a provider's own limit.
+pub(crate) fn cap_max_tokens(definition: &mut Value, cap: Option<u64>) {
+    let Some(cap) = cap.filter(|tokens| *tokens > 0) else {
+        return;
+    };
+    let current = definition["maxTokens"].as_u64();
+    definition["maxTokens"] = json!(current.map_or(cap, |tokens| tokens.min(cap)));
+}
+
 fn pi_account_env(
     store: &Store,
     state_dir: &Path,
@@ -565,6 +595,7 @@ fn pi_account_env(
     secret: Option<&str>,
     base_url: Option<&str>,
     model: Option<&str>,
+    output_cap: Option<u64>,
 ) -> Result<Vec<(String, String)>, RuntimeError> {
     let mut env = Vec::new();
     if let Some(base_url) = base_url {
@@ -605,6 +636,7 @@ fn pi_account_env(
                 definition[target] = value.clone();
             }
         }
+        cap_max_tokens(&mut definition, output_cap);
         let compaction = pi_compaction_settings(definition["contextWindow"].as_u64());
         let models = json!({"providers":{"muteki":{
             "baseUrl":base_url,"api":"openai-completions","apiKey":api_key,
@@ -616,7 +648,17 @@ fn pi_account_env(
             "retry":{"provider":{"timeoutMs":300_000,"maxRetries":0}}
         });
         let root = state_dir.join("runtime-credentials").join(account_id);
-        let identity = Sha512::digest(model_id.as_bytes());
+        // The profile is keyed by what makes one agent directory different from
+        // another: the model, and a ceiling that differs from the default. A run
+        // without a ceiling keeps the key it has always had, so existing agent
+        // directories (and the sessions inside them) are not orphaned.
+        let identity = Sha512::digest(
+            match output_cap {
+                Some(cap) => format!("{model_id}\u{1f}{cap}"),
+                None => model_id.to_owned(),
+            }
+            .as_bytes(),
+        );
         let profile = root.join("pi-agent").join(
             format!("{:x}", identity)
                 .chars()
@@ -745,6 +787,20 @@ pub async fn resolve(
     credential_id: &str,
     model: Option<&str>,
 ) -> Result<Resolved, RuntimeError> {
+    resolve_capped(store, state_dir, engine, credential_id, model, None).await
+}
+
+/// Resolve with a ceiling on one response's output tokens. Only the agents that
+/// can block everything else — the planner — need one; a Worker may use the
+/// model's own limit.
+pub async fn resolve_capped(
+    store: &Store,
+    state_dir: &Path,
+    engine: &EngineDescriptor,
+    credential_id: &str,
+    model: Option<&str>,
+    output_cap: Option<u64>,
+) -> Result<Resolved, RuntimeError> {
     let name = engine.engine();
     let id = match canonical(credential_id, name)? {
         CredentialRef::System(_) => return system(engine, state_dir).await,
@@ -787,6 +843,7 @@ pub async fn resolve(
         secret.as_deref(),
         base_url.as_deref(),
         model,
+        output_cap,
     )?);
     if env.is_empty() {
         return Err(RuntimeError::new(
@@ -1087,6 +1144,95 @@ mod tests {
         assert_eq!(models["providers"]["muteki"]["models"][0]["input"], json!(["text", "image"]));
         assert_eq!(settings["compaction"]["reserveTokens"], 65_536);
         assert_eq!(settings["compaction"]["keepRecentTokens"], 20_000);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn the_planner_ceiling_is_configurable_and_never_raises_a_provider_limit() {
+        assert_eq!(planner_output_cap(&json!({})), Some(PLANNER_OUTPUT_TOKENS));
+        assert_eq!(
+            planner_output_cap(&json!({"llm_profiles":{"planner":{"max_output_tokens":4_000}}})),
+            Some(4_000)
+        );
+        // An explicit zero is the escape hatch: the operator asked for no ceiling.
+        assert_eq!(
+            planner_output_cap(&json!({"llm_profiles":{"planner":{"max_output_tokens":0}}})),
+            None
+        );
+        let mut definition = json!({"id": "m"});
+        cap_max_tokens(&mut definition, Some(4_096));
+        assert_eq!(definition["maxTokens"], 4_096);
+        // A model that already publishes a tighter limit keeps it.
+        let mut tighter = json!({"id": "m", "maxTokens": 2_048});
+        cap_max_tokens(&mut tighter, Some(4_096));
+        assert_eq!(tighter["maxTokens"], 2_048);
+        let mut untouched = json!({"id": "m"});
+        cap_max_tokens(&mut untouched, None);
+        assert!(untouched.get("maxTokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_planner_ceiling_bounds_one_response_without_capping_a_worker() {
+        // The planner holds up everything behind it, so its single response is
+        // bounded. A Worker keeps the model's own limit — and the two must not
+        // share an agent directory, or the uncapped one would be rewritten.
+        let state = std::env::temp_dir().join(format!("muteki-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&state).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        store
+            .put(
+                "credential_accounts",
+                "pi-custom",
+                &json!({
+                    "account_id": "pi-custom",
+                    "engine": "api",
+                    "worker_engine": "pi",
+                    "connection": "custom_endpoint",
+                    "secret": "synthetic-key",
+                    "base_url": "https://example.invalid/v1",
+                    "default_model": "deepseek-flash",
+                    "model_capabilities": {"deepseek-flash": {"max_output_tokens": 65_536}}
+                }),
+            )
+            .unwrap();
+        let profile = |env: &[(String, String)]| {
+            std::path::PathBuf::from(
+                env.iter()
+                    .rev()
+                    .find(|(key, _)| key == "PI_CODING_AGENT_DIR")
+                    .unwrap()
+                    .1
+                    .clone(),
+            )
+        };
+        let tokens = |env: &[(String, String)]| -> Value {
+            let file = profile(env).join("models.json");
+            let models: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            models["providers"]["muteki"]["models"][0]["maxTokens"].clone()
+        };
+        let engine = find("pi").unwrap();
+        let planner = resolve_capped(
+            &store,
+            &state,
+            engine,
+            "account:pi-custom",
+            Some("deepseek-flash"),
+            planner_output_cap(&json!({})),
+        )
+        .await
+        .unwrap();
+        let worker = resolve(
+            &store,
+            &state,
+            engine,
+            "account:pi-custom",
+            Some("deepseek-flash"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tokens(&planner.env), json!(PLANNER_OUTPUT_TOKENS));
+        assert_eq!(tokens(&worker.env), json!(65_536));
+        assert_ne!(profile(&planner.env), profile(&worker.env));
         std::fs::remove_dir_all(&state).unwrap();
     }
 

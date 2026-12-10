@@ -303,6 +303,9 @@ async fn http(
     let mut turn = 0;
     loop {
         turn += 1;
+        // This transport is non-streaming: a round is one request plus its tool
+        // calls, and the watchdog measures that round, not the answer as a whole.
+        job.touch();
         job.budget(settings)?;
         job.progress("investigating", None, "Requesting model analysis", turn)
             .await?;
@@ -617,6 +620,9 @@ async fn pi(
     let mut text = String::new();
     while let Some(line) = lines.next_line().await? {
         job.budget(settings)?;
+        // Any frame is real work: a reasoning delta, a tool result, a usage
+        // report. The watchdog only gives up on silence.
+        job.touch();
         observer.container(&job.state, &job.run, spec, &line)?;
         let event: Value = serde_json::from_str(&line).map_err(storage)?;
         if event["type"] == "response" && event["success"] == false {

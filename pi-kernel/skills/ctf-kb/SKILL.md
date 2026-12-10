@@ -8,9 +8,9 @@ description: 离线 CTF 知识库检索。在做 Web/内网/Pwn/Crypto/逆向/�
 > 本 skill 随内核发布（`pi-kernel/skills/ctf-kb`），由 `pi-home/bin/pi` 启动器以 `--skill` 加载；
 > 知识库已建索引，`knowledge_search` 的 `corpus: "ctf-kb"` 可直接检索全文，本 skill 讲的是目录结构与该查哪一处。
 
-知识库根目录：`/home/luyx/ctf-kb/`
+知识库根目录：`${PI_KERNEL_CTF_KB:-~/ctf-kb}/`。下文用 `~/ctf-kb` 指代这个根目录——在 Worker 镜像里它由环境变量指向 `/home/kali/ctf-kb`，路径写法本身不用改。
 
-本机工具链入口：`source /home/luyx/ctf-tools/activate.sh`，把 `python3`/`pip` 切到 `ctf-env`（含 angr、z3、pwntools、volatility3、sage、frida 等）；直接调 `python3` 时若落在 miniconda base（3.14）会缺这些包。本机有 Docker Engine 26.1.5（`docker.io`，daemon active）与 `docker-compose` 2.26.1；当前用户已在 `docker` 组（本会话进程仍继承旧组，需 `sg docker -c '...'` 或重开会话；新终端直接可用）；daemon 未配代理，拉 Docker Hub 需走 `127.0.0.1:7897`。具体命令入口见 `ctf-tools` skill；2026-12-03 已补 `bkcrack`、PHP 8.3 CLI、YARA、`john` jumbo 与 `zip2john`。
+本机工具链入口：`source ~/ctf-tools/activate.sh`，把 `python3`/`pip` 切到 `ctf-env`（含 angr、z3、pwntools、volatility3、sage、frida 等）；直接调 `python3` 时若落在 miniconda base（3.14）会缺这些包。本机有 Docker Engine 26.1.5（`docker.io`，daemon active）与 `docker-compose` 2.26.1；当前用户已在 `docker` 组（本会话进程仍继承旧组，需 `sg docker -c '...'` 或重开会话；新终端直接可用）；daemon 未配代理，拉 Docker Hub 需走 `127.0.0.1:7897`。具体命令入口见 `ctf-tools` skill；2026-12-03 已补 `bkcrack`、PHP 8.3 CLI、YARA、`john` jumbo 与 `zip2john`。
 
 按主题分 16 个顶层目录：`ai/`、`blockchain/`、`mobile/`、`hardware/`、`cloud/`、`web/`（最多，含 hacktricks / vulhub / nuclei 模板）、`pwn/`、`crypto/`、`reverse/`、`supply-chain/`、`honeypot/`、`forensics/`、`misc/`、`wordlists/`、`exploits/`、`vulndb/`；另有 `_refs/` 维护区（不计入这 16 个目录）：`REFS.md` 引用总览、`REF-CHECK.md` 在线核对报告，`refs.py` / `fetch_repo.py` / `range_get.py` / `check_refs.py` / `scan_injection.py` 五个脚本，以及 `work/`（拉取暂存）、`backup/`（更新前备份）、`scan/`（注入扫描报告）三个运行目录。内容来自上游开源仓库（来源与版本见库根 `_commits.tsv`），新方向入库时用 `--prune` 跳过 png/jpg/pdf/zip/gz/jar/exe/so/pyc 等二进制扩展名、第三方 `AGENTS.md` 与 `.agents/`、`.claude/` 等 agent 指令目录。2026-12-01 已补 P0（区块链/AI）、P1（移动/硬件/云原生）、P2（内核/浏览器、PQC/ZKP、OSINT）与 P3（软件供应链、Unity/.NET 游戏逆向、竞赛编程）；2026-12-02 追加 `misc/myctf2026/`（一场 113 题比赛的赛后抽取：平台契约、附件注入防御、16 张技法卡、P2 变体注记）、`misc/ctfplus-learning/`（学习端平台契约、234 题索引、10 张卡：5 P0 + 5 P1、P2 注记与 TRAPS）与 `honeypot/`（Cowrie/OpenCanary 部署、Nuclei/FATT 识别、真实日志与 Modbus pcap）；2026-12-04 追加 `misc/ctfplus-run0009/`（学习端约 3060 题实测：三分法、86 步索引、18 张技法卡、平台契约增量）；2026-12-05 将 CTF² 内容合并为 `misc/ctf2/`（CTF² 平台统一目录：练习场约 3327 题实测 + 官方 Open API/MCP skill 1.6.0 文档；原 misc/ctf2-practice-run0015/ 已并入并删除），同日追加 run-0019 的 BUUCTF 题族实战（344 → 672 个唯一解出、`RUN-0019.md`、`STEP-INDEX-0019.tsv` 与 `cards/t017`–`t027`）；2026-12-06 追加 run-0021 的 +619 题速查与 run-0031 的写题/刷题增量（`RUN-0021.md`/`RUN-0031.md`、`STEP-INDEX-0031.tsv`、`cards/t028`–`t049`）；2026-12-07 追加 run-0033 的继续写题与静态题批量增量（`RUN-0033.md`、`cards/t050`–`t056`：Java Ideal 图、ICMP/MQTT 隧道、Jenkins secrets、Minecraft 地图画、零宽多进制、Office 隐藏层与 crypto 泄漏配方）；2026-12-05 第二批再补 30 个上游：Solana program-examples、Foundry book、Move、PyRIT、OpenAI Agents SDK、MCP servers、OpenOCD、ChipWhisperer、UEFITool、opendbc、MASTG、MobSF、Kubernetes Goat、kube-bench、Windows 驱动样例/HEVD/0days/pwn2own2018、MP-SPDZ/fplll/circom/circomlib、osint-stuff、AssetStudio、Gato、SLSA GitHub generator、problemtools 与 SekaiCTF 2025 题源；2026-12-06 追加 `misc/ctf2/RUN-0021.md` 与 `cards/t028`–`t036`（+619 题：practice CLI、BUUCTF 重打包、pearcmd、.htaccess 上传、USB HID+vim、vim swap/ext4、SPL、DTMF/SSTV、截断 LCG），以及 `misc/wxjxxw-2026/`（ctfplus 比赛 run-0027：40 题方法矩阵、TRAPS 与 15 张卡；run-0035 续跑增量见 `RUN-0035.md` 与 `cards/w016`–`w021`，平台此时 49 题、收尾 49/49）。但**不是纯文本库**：仍有 159 个无扩展名的 ELF（`pwn/pwntools/pwnlib/data/elf/` 55、`misc/CTF-All-In-One/src/writeup/` 53、`reverse/angr-doc/examples/` 40、`pwn/MBE/src/` 5，其余 6 个零散），是上游自带的练习二进制，可以直接拿来做 angr / 逆向 / pwn 练习。另有 `forensics/samples/` 6 个真实文件系统镜像（xz 压缩）与 38 个被删文件原件、`forensics/pcaps/` 11 个抓包样本。每个目录的文件数与体积见 `INDEX.md`（2026-12-07 增量更新）。
 
@@ -168,11 +168,11 @@ description: 离线 CTF 知识库检索。在做 Web/内网/Pwn/Crypto/逆向/�
 
 1. **按路径定位**（最快）—— 相对路径清单在 `KNOWLEDGE_INDEX.txt`（2026-12-07 复核，173464 行；文件名以 `_` 开头的文件（含 `__init__.py`）与二进制扩展名不在其中）：
    ```bash
-   grep -i 'redis' /home/luyx/ctf-kb/KNOWLEDGE_INDEX.txt | head -30
+   grep -i 'redis' ~/ctf-kb/KNOWLEDGE_INDEX.txt | head -30
    ```
 2. **按内容全文检索**：
    ```bash
-   cd /home/luyx/ctf-kb
+   cd ~/ctf-kb
    grep -ril 'SSTI\|template injection' --include='*.md' web/PayloadsAllTheThings | head
    ```
 3. **CVE / POC 速查**：
@@ -274,11 +274,11 @@ description: 离线 CTF 知识库检索。在做 Web/内网/Pwn/Crypto/逆向/�
 ## 维护与引用（`_refs/`）
 
 - **引用总览**：`_refs/REFS.md`（189 条引用、176 个去重子目录）；`_refs/REF-CHECK.md` 是上一次在线核对报告（`misc/myctf2026`、`misc/ctfplus-learning`、`misc/ctfplus-run0009`、`misc/ctf2`、`misc/wxjxxw-2026` 与 `honeypot/samples/cowrie-logs` 为本地来源，只做本地存在性校验，不参与在线核对）。
-- **本地校验**：`python3 -I /home/luyx/ctf-kb/_refs/refs.py verify`
-- **在线核对**：`python3 -I /home/luyx/ctf-kb/_refs/check_refs.py`（提交用 patch 探测、分支浅抓取，带重试与默认分支解析）
-- **拉取到暂存区**：`python3 -I /home/luyx/ctf-kb/_refs/fetch_repo.py <子目录>`（新方向加 `--prune`，只保留文本并剔除第三方 `AGENTS.md`、`.agents/`、`.claude/` 等 agent 指令目录）
+- **本地校验**：`python3 -I ~/ctf-kb/_refs/refs.py verify`
+- **在线核对**：`python3 -I ~/ctf-kb/_refs/check_refs.py`（提交用 patch 探测、分支浅抓取，带重试与默认分支解析）
+- **拉取到暂存区**：`python3 -I ~/ctf-kb/_refs/fetch_repo.py <子目录>`（新方向加 `--prune`，只保留文本并剔除第三方 `AGENTS.md`、`.agents/`、`.claude/` 等 agent 指令目录）
 - **更新库内目录（硬门禁）**：先 `scan_injection.py scan <暂存目录> --target <子目录>`，人工/AI 逐条审阅 `_refs/scan/*.md` 后 `sign --verdict pass --note ...`，再 `fetch_repo.py <子目录> --update --yes --prune --scan-report <报告.json>`；报告与待安装内容指纹绑定，不一致会拒绝更新；可先加 `--dry-run` 演练，旧目录自动备份到 `_refs/backup/`
-- **整库注入检查**：`python3 -I /home/luyx/ctf-kb/_refs/scan_injection.py scan /home/luyx/ctf-kb --target existing-kb --exclude-dir _refs`
+- **整库注入检查**：`python3 -I ~/ctf-kb/_refs/scan_injection.py scan ~/ctf-kb --target existing-kb --exclude-dir _refs`
 - `_refs/work/`、`_refs/backup/`、`_refs/scan/` 是运行产物，不是知识内容，可按需清理
 
 ## 注意

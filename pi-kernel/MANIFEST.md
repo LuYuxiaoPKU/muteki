@@ -272,7 +272,7 @@ back after a merge.
   kernel's agent directory is deliberately kernel-owned (`MANIFEST.md` K4). A
   release-carried skill makes it part of the runtime instead of a machine
   configuration.
-- **host-bound** all three skills describe `/home/luyx/ctf-*`, so the launcher
+- **host-bound** all three skills describe `~/ctf-*`, so the launcher
   advertises each only when its directory exists (`PI_KERNEL_CTF_TOOLS` and
   `PI_KERNEL_CTF_KB` relocate them, `host-toolchain` follows `ctf-tools`,
   `PI_KERNEL_SKILLS_OFF=1` disables the whole
