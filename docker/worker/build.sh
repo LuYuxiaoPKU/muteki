@@ -43,13 +43,15 @@ if command -v go >/dev/null 2>&1; then
     go build -C "$REPO/cmd/runtime-agent" -trimpath -ldflags="-s -w" \
       -o "$RUNTIME_AGENT" .
 else
-  echo ">> host Go unavailable; compiling with golang:latest..."
+  # A machine that can only reach a mirror names the Go image it already holds.
+  go_image="${MUTEKI_GO_IMAGE:-golang:latest}"
+  echo ">> host Go unavailable; compiling with $go_image..."
   docker run --rm \
     --user "$(id -u):$(id -g)" \
     -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH="$ARCH" \
     -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-mod \
     -v "$REPO:/src" -w /src/cmd/runtime-agent \
-    golang:latest \
+    "$go_image" \
     go build -trimpath -ldflags="-s -w" \
       -o "/src/docker/worker/runtime_agent-$ARCH" .
 fi
@@ -58,27 +60,37 @@ file "$RUNTIME_AGENT" 2>/dev/null || true
 
 echo ">> [2/3] docker build --platform linux/$ARCH --load -t $TAG $HERE ..."
 build_args=()
+build_net=()
+# A proxy that listens on the host's own loopback is out of reach from a build
+# container: `MUTEKI_BUILD_NETWORK=host` runs the steps in the host's network
+# namespace instead, where `127.0.0.1` is already the host and nothing has to be
+# rewritten.
+proxy_host=host.docker.internal
+if [ "${MUTEKI_BUILD_NETWORK:-}" = "host" ]; then
+  build_net=(--network host --allow network.host)
+  proxy_host=127.0.0.1
+fi
 http_proxy_value="${http_proxy:-${HTTP_PROXY:-}}"
 https_proxy_value="${https_proxy:-${HTTPS_PROXY:-}}"
 all_proxy_value="${all_proxy:-${ALL_PROXY:-}}"
 for proxy_name in HTTP_PROXY http_proxy; do
   if [[ -n "$http_proxy_value" ]]; then
-    proxy_value="${http_proxy_value//127.0.0.1/host.docker.internal}"
-    proxy_value="${proxy_value//localhost/host.docker.internal}"
+    proxy_value="${http_proxy_value//127.0.0.1/$proxy_host}"
+    proxy_value="${proxy_value//localhost/$proxy_host}"
     build_args+=(--build-arg "${proxy_name}=${proxy_value}")
   fi
 done
 for proxy_name in HTTPS_PROXY https_proxy; do
   if [[ -n "$https_proxy_value" ]]; then
-    proxy_value="${https_proxy_value//127.0.0.1/host.docker.internal}"
-    proxy_value="${proxy_value//localhost/host.docker.internal}"
+    proxy_value="${https_proxy_value//127.0.0.1/$proxy_host}"
+    proxy_value="${proxy_value//localhost/$proxy_host}"
     build_args+=(--build-arg "${proxy_name}=${proxy_value}")
   fi
 done
 for proxy_name in ALL_PROXY all_proxy; do
   if [[ -n "$all_proxy_value" ]]; then
-    proxy_value="${all_proxy_value//127.0.0.1/host.docker.internal}"
-    proxy_value="${proxy_value//localhost/host.docker.internal}"
+    proxy_value="${all_proxy_value//127.0.0.1/$proxy_host}"
+    proxy_value="${proxy_value//localhost/$proxy_host}"
     build_args+=(--build-arg "${proxy_name}=${proxy_value}")
   fi
 done
@@ -100,7 +112,18 @@ fi
 if [[ -n "${MUTEKI_PIP_INDEX_URL:-}" ]]; then
   build_args+=(--build-arg "PIP_INDEX_URL=${MUTEKI_PIP_INDEX_URL}")
 fi
-docker build --pull --platform "linux/$ARCH" --load \
+# The base image is pinned by digest, and a machine that cannot reach Docker Hub
+# has to hold it under another name — a mirror reference, for instance. Either
+# way the digest is the identity.
+if [[ -n "${MUTEKI_KALI_IMAGE:-}" ]]; then
+  build_args+=(--build-arg "KALI_IMAGE=${MUTEKI_KALI_IMAGE}")
+fi
+# `--pull` is what makes a build pick up a fresher base, and it is also what
+# fails on a machine that can only reach a mirror. Opting out is explicit.
+pull_flag=--pull
+if [ "${MUTEKI_NO_PULL:-0}" = "1" ]; then pull_flag=; fi
+docker build $pull_flag --platform "linux/$ARCH" --load \
+  "${build_net[@]}" \
   "${build_args[@]}" \
   --build-context "ctf-kb-src=$ctf_kb" \
   --build-arg "WORKER_CTF_KB=$worker_ctf_kb" \

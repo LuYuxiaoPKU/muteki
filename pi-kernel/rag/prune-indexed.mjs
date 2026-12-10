@@ -9,7 +9,7 @@
 //
 //   node prune-indexed.mjs <index.sqlite> <root> [--dry-run]
 import { DatabaseSync } from "node:sqlite";
-import { readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 const [indexPath, rootArg, flag] = process.argv.slice(2);
@@ -71,12 +71,16 @@ function walk(dir) {
       survives = true;
       continue;
     }
-    if (!statSync(path).isFile()) {
+    // `lstat`, not `stat`: a corpus may hold a symlink whose target is not part
+    // of it (a submodule checkout, a link into another tree), and looking
+    // through it would fail on a link that is simply not ours.
+    const info = lstatSync(path);
+    if (!info.isFile()) {
       // A symlink or a device: not ours to delete, and it keeps the dir alive.
       survives = true;
       continue;
     }
-    removedBytes += statSync(path).size;
+    removedBytes += info.size;
     if (!dryRun) unlinkSync(path);
     removedFiles += 1;
   }
