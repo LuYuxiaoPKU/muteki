@@ -174,11 +174,13 @@ ENV PI_KERNEL_CTF_KB=/home/kali/ctf-kb
 COPY --from=knowledge /opt/muteki/knowledge-commits.tsv /opt/muteki/knowledge-commits.tsv
 COPY --from=knowledge /usr/share/wordlists/ctf-micro/ /usr/share/wordlists/ctf-micro/
 # The kernel agent's retrieval tool reads the baked corpus indexes: the fetched
-# knowledge trees, the CTF knowledge base when one was supplied, and the
-# project's own notes. The launcher only defaults this when the environment does
-# not set it, so a run can point `knowledge_search` at another index without
-# losing the corpora.
-ENV PI_KERNEL_RAG_INDEXES=/home/kali/knowledge/index.sqlite:/home/kali/knowledge/ctf-kb.sqlite:/home/kali/knowledge/project-kb.sqlite
+# knowledge trees, the project's own notes, and the CTF knowledge base when one
+# was supplied. The order is the order `knowledge_search` merges them: the
+# curated notes come before the host's 6 GB corpus, whose top hit is often a
+# same-word-different-bug match. The launcher only defaults this when the
+# environment does not set it, so a run can point `knowledge_search` at another
+# index without losing the corpora.
+ENV PI_KERNEL_RAG_INDEXES=/home/kali/knowledge/index.sqlite:/home/kali/knowledge/project-kb.sqlite:/home/kali/knowledge/ctf-kb.sqlite
 RUN set -eu; \
     if [ "$WORKER_KNOWLEDGE_INDEX" = "1" ]; then \
       test -r /home/kali/knowledge/index.sqlite && \

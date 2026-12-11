@@ -167,14 +167,27 @@ fi
 
 printf 'rag: indexing project %s\n' "$source_root" >&2
 build_one project "$rag_dir/index.sqlite" "$source_root" ""
-printf 'project\t%s\n' "$rag_dir/index.sqlite" > "$indexes_file.tmp"
 
+corpora_lines=$indexes_file.corpora
+: > "$corpora_lines"
 while IFS="$(printf '\t')" read -r label dir skip; do
   [ -n "$label" ] || continue
   printf 'rag: indexing corpus %s (%s)\n' "$label" "$dir" >&2
   build_one "$label" "$rag_dir/$label.sqlite" "$dir" "$skip" absolute
-  printf '%s\t%s\n' "$label" "$rag_dir/$label.sqlite" >> "$indexes_file.tmp"
+  printf '%s\t%s\n' "$label" "$rag_dir/$label.sqlite" >> "$corpora_lines"
 done < "$corpora_file"
+# The project's own notes answer a challenge more sharply than the big host
+# corpus does, and `knowledge_search` merges corpora in the order this file
+# lists them: notes second, right after the project index.
+printf 'project\t%s\n' "$rag_dir/index.sqlite" > "$indexes_file.tmp"
+tab=$(printf '\t')
+if grep -q "^project-kb$tab" "$corpora_lines"; then
+  grep "^project-kb$tab" "$corpora_lines" >> "$indexes_file.tmp"
+  grep -v "^project-kb$tab" "$corpora_lines" >> "$indexes_file.tmp"
+else
+  cat "$corpora_lines" >> "$indexes_file.tmp"
+fi
+rm -f "$corpora_lines"
 mv "$indexes_file.tmp" "$indexes_file"
 
 "$node_bin/node" --no-warnings --input-type=commonjs - "$indexes_file" "$source_root" <<'NODE'

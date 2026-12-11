@@ -260,7 +260,10 @@ function main() {
   });
   const entries = corpus(roots);
   const head = roots.length === 1 ? gitHead(roots[0]) : "unknown";
-  const signature = head === "unknown" ? contentSignature(entries) : "";
+  // The signature is computed for every corpus, git or not: an untracked file
+  // added to a checkout changes what the index would contain without moving
+  // HEAD, and a corpus without git has nothing else to compare at all.
+  const signature = contentSignature(entries);
   const indexDir = dirname(options.out);
   mkdirSync(indexDir, { recursive: true });
 

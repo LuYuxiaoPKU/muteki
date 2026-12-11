@@ -29,3 +29,7 @@ docker/worker*/.last-engine-versions.txt
 docker/web/web-release.tar.gz
 reports/*-build.log
 reports/*-build-*.log
+
+# Runtime output of the ops/ helper scripts (logs, pid files): not part of
+# the checkout the project corpus indexes.
+ops/run/
