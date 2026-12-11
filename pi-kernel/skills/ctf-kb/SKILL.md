@@ -1,6 +1,6 @@
 ---
 name: ctf-kb
-description: 离线 CTF 知识库检索。在做 Web/内网/Pwn/Crypto/逆向/取证/区块链/AI 安全/移动/硬件/云原生/内核/浏览器/PQC/ZKP/OSINT/软件供应链/游戏逆向/竞赛编程/蜜罐 题目、需要找 payload、复现靶场、查 CVE 利用链/KEV/EPSS/POC 或爆破字典时使用。触发词：CTF、payload、绕过、WAF、SSTI、反序列化、靶场、vulhub、CVE、利用链、KEV、EPSS、POC、nuclei、堆利用、how2heap、RSA/LCG 攻击、目录爆破、SecLists、Solidity、Foundry、DeFi、prompt injection、MCP、LLM、Android、Frida、固件、SDR、K8s、AWS、kernelCTF、V8、eBPF、BYOVD、ZKP、PQC、Kyber、Dilithium、OSINT、sherlock、maigret、供应链、cosign、Sigstore、SLSA、in-toto、SBOM、syft、IL2CPP、dnlib、ReClass、AssetStudio、游戏逆向、PPC、cp-algorithms、problemtools、SekaiCTF、蜜罐、honeypot、Cowrie、OpenCanary、Conpot、Modbus、FATT、yarx、CTF²、ctf2、ctfplus、BUUCTF、wxjxxw、比赛平台回执、动态 flag、writeup API、附件 CDN、PE 宽字符串、UPX、VMP0、DTMF、SSTV、USB HID、vim swap、pearcmd、.htaccess、PHP 未闭合 [、call_user_func、/proc/1/environ、readFile、盲水印、BlindWaterMark、冰蝎、Behinder、NoNewPrivs、CPA、零宽三进制、Java Ideal、PrintIdeal、ICMP 隧道、MQTT、Jenkins secrets、Minecraft 地图画、emoji-aes、w:vanish、Base58、LWE、Coppersmith。
+description: 离线 CTF 知识库检索。在做 Web/内网/Pwn/Crypto/逆向/取证/区块链/AI 安全/移动/硬件/云原生/内核/浏览器/PQC/ZKP/OSINT/软件供应链/游戏逆向/竞赛编程/蜜罐 题目、需要找 payload、复现靶场、查 CVE 利用链/KEV/EPSS/POC 或爆破字典时使用。触发词：CTF、payload、绕过、WAF、SSTI、反序列化、靶场、vulhub、CVE、利用链、KEV、EPSS、POC、nuclei、堆利用、how2heap、RSA/LCG 攻击、目录爆破、SecLists、Solidity、Foundry、DeFi、prompt injection、MCP、LLM、Android、Frida、固件、SDR、K8s、AWS、kernelCTF、V8、eBPF、BYOVD、ZKP、PQC、Kyber、Dilithium、OSINT、sherlock、maigret、供应链、cosign、Sigstore、SLSA、in-toto、SBOM、syft、IL2CPP、dnlib、ReClass、AssetStudio、游戏逆向、PPC、cp-algorithms、problemtools、SekaiCTF、蜜罐、honeypot、Cowrie、OpenCanary、Conpot、Modbus、FATT、yarx、CTF²、ctf2、ctfplus、BUUCTF、wxjxxw、比赛平台回执、动态 flag、writeup API、附件 CDN、PE 宽字符串、UPX、VMP0、DTMF、SSTV、USB HID、vim swap、pearcmd、.htaccess、PHP 未闭合 [、call_user_func、/proc/1/environ、readFile、盲水印、BlindWaterMark、冰蝎、Behinder、NoNewPrivs、CPA、零宽三进制、Java Ideal、PrintIdeal、ICMP 隧道、MQTT、Jenkins secrets、Minecraft 地图画、emoji-aes、w:vanish、Base58、LWE、Coppersmith、转储、dump、固件、firmware、状态槽、槽位、slot、冷钱包、冷存储、cold wallet、离线重建、恢复材料、助记词分片、事件日志重建、校验段、二进制结构、内存转储、core dump、磁盘镜像、分区表、离线分析。
 ---
 
 # CTF 知识库
@@ -183,6 +183,7 @@ knowledge_search("素材关键词")                          # 再查全部语�
 2. **flag 原串不要拿去检索**。它不会在语料里出现，白花一次调用，还会把答案写进会话记录。
 3. **`ctf-kb` 的 top-1 经常是同词不同洞**。看到 path 是某个 Metasploit 模块或另一个产品的 CVE，就当它没命中：判断标准是"这个文件讲的是不是我手上这个组件/版本"，不是"分数高不高"。
 4. **命中了先读「题目特征」那一节**，确认是不是同一类信号，再去抄「可复用命令」。
+5. **拿到未知二进制、转储或固件，先查再拆**。这类题的拆解套路高度复用（先 `file`/大小/magic 普查，再拉字符串与标签，按 4/8/32 字节对齐枚举槽位，最后对校验段），花一次检索的成本远低于从零试错；检索词用形态描述（"冷钱包 状态槽 离线重建"），不要用附件文件名。
 
 ## 检索方法
 
