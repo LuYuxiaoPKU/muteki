@@ -107,11 +107,29 @@ RUN set -eu; \
         /home/kali/knowledge/ctf-kb.sqlite /home/kali/ctf-kb; \
     fi
 
+# The project's own CTF notes (`pi-kernel/kb`, corpus `project-kb`) are part of
+# the source, not a host corpus, so every image carries them: a CI build with no
+# ctf-kb context still gets this one. They are indexed at the path they ship at.
+FROM node-base AS project-kb
+ARG WORKER_PROJECT_KB=1
+COPY .pi-source/pi-kernel/kb /opt/pi-kernel/kb
+COPY .pi-source/pi-kernel/rag/build-index.mjs /opt/muteki/rag/build-index.mjs
+RUN set -eu; \
+    mkdir -p /home/kali/knowledge; \
+    if [ "$WORKER_PROJECT_KB" = "1" ]; then \
+      node /opt/muteki/rag/build-index.mjs \
+        --root /opt/pi-kernel/kb \
+        --label project-kb \
+        --paths absolute \
+        --out /home/kali/knowledge/project-kb.sqlite; \
+    fi
+
 FROM node-base AS final
 ARG TARGETARCH
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG WORKER_KNOWLEDGE_INDEX=1
 ARG WORKER_CTF_KB=1
+ARG WORKER_PROJECT_KB=1
 COPY engines.json minimum_versions.json capabilities.py /opt/muteki/
 RUN python3 /opt/muteki/capabilities.py --check-pins
 RUN --mount=type=cache,target=/root/.npm \
@@ -145,6 +163,9 @@ COPY --from=knowledge /home/kali/KNOWLEDGE_INDEX.txt /home/kali/KNOWLEDGE_INDEX.
 COPY --from=knowledge /home/kali/knowledge/ /home/kali/knowledge/
 COPY --from=ctf-kb /home/kali/ctf-kb/ /home/kali/ctf-kb/
 COPY --from=ctf-kb /home/kali/knowledge/ /home/kali/knowledge/
+# The project's own notes and their index: always present, whatever the host had.
+COPY --from=project-kb /opt/pi-kernel/kb/ /opt/pi-kernel/kb/
+COPY --from=project-kb /home/kali/knowledge/ /home/kali/knowledge/
 # The kernel `ctf-kb` skill describes a knowledge base and is advertised only
 # where one exists. A Worker's HOME is its workspace, not /home/kali, so the
 # launcher's `~` default cannot find the baked tree; name it here instead. With
@@ -153,10 +174,11 @@ ENV PI_KERNEL_CTF_KB=/home/kali/ctf-kb
 COPY --from=knowledge /opt/muteki/knowledge-commits.tsv /opt/muteki/knowledge-commits.tsv
 COPY --from=knowledge /usr/share/wordlists/ctf-micro/ /usr/share/wordlists/ctf-micro/
 # The kernel agent's retrieval tool reads the baked corpus indexes: the fetched
-# knowledge trees, and the CTF knowledge base when one was supplied. The launcher
-# only defaults this when the environment does not set it, so a run can point
-# `knowledge_search` at another index without losing the corpora.
-ENV PI_KERNEL_RAG_INDEXES=/home/kali/knowledge/index.sqlite:/home/kali/knowledge/ctf-kb.sqlite
+# knowledge trees, the CTF knowledge base when one was supplied, and the
+# project's own notes. The launcher only defaults this when the environment does
+# not set it, so a run can point `knowledge_search` at another index without
+# losing the corpora.
+ENV PI_KERNEL_RAG_INDEXES=/home/kali/knowledge/index.sqlite:/home/kali/knowledge/ctf-kb.sqlite:/home/kali/knowledge/project-kb.sqlite
 RUN set -eu; \
     if [ "$WORKER_KNOWLEDGE_INDEX" = "1" ]; then \
       test -r /home/kali/knowledge/index.sqlite && \
@@ -167,6 +189,10 @@ RUN set -eu; \
       test -r /home/kali/knowledge/ctf-kb.sqlite && \
       chown -R kali:kali /home/kali/ctf-kb /home/kali/knowledge && \
       chmod -R a+rX /home/kali/ctf-kb /home/kali/knowledge; \
+    fi; \
+    if [ "$WORKER_PROJECT_KB" = "1" ]; then \
+      test -r /home/kali/knowledge/project-kb.sqlite && \
+      chmod -R a+rX /opt/pi-kernel/kb /home/kali/knowledge; \
     fi
 ARG CHISEL_VERSION=1.12.0
 RUN mkdir -p /usr/share/chisel-common-binaries && \

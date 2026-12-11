@@ -46,7 +46,10 @@ exists at `vendor/upstream-tcode/crates/agent/src/pi.rs`: a persistent
    launcher loads it, so no caller passes a flag (`MANIFEST.md` K6, `RAG.md`).
    The Worker image bakes its own corpora the same way, and takes the host's CTF
    knowledge base as a build context (`MUTEKI_CTF_KB`, opt out with
-   `WORKER_CTF_KB=0`). A machine that cannot reach Docker Hub builds the same
+   `WORKER_CTF_KB=0`). The project's own CTF notes (`pi-kernel/kb`, corpus
+   `project-kb`) are part of the source, so every image carries them and
+   `scripts/kb-capture.py <run-id>` drafts one from a finished run. A machine
+   that cannot reach Docker Hub builds the same
    image from a mirror it can: `MUTEKI_KALI_IMAGE` names the base image,
    `MUTEKI_GO_IMAGE` the Go image used for `runtime-agent`, and `MUTEKI_NO_PULL=1`
    keeps `docker build` from going back to the registry at all. The knowledge

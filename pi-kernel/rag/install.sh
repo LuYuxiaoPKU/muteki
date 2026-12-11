@@ -64,11 +64,30 @@ node_bin=$(find_node) || {
 }
 
 mkdir -p "$rag_dir"
+# Corpora this checkout registers for itself travel in the repository, so a
+# fresh clone gets them without a manual `--corpus` line. The local corpora.tsv
+# stays the machine's own record: a label dropped with `--drop-corpus` is
+# remembered in corpora.dropped and never re-added here.
+dropped_file=$rag_dir/corpora.dropped
+defaults_file=$here/corpora.defaults.tsv
+if [ "$source_root" = "$repo" ] && [ -f "$defaults_file" ]; then
+  while IFS="$(printf '\t')" read -r label default_dir default_skip; do
+    case "$label" in ''|'#'*) continue ;; esac
+    if [ -f "$dropped_file" ] && grep -qxF -- "$label" "$dropped_file"; then continue; fi
+    if [ -f "$corpora_file" ] && cut -f1 "$corpora_file" | grep -qxF -- "$label"; then continue; fi
+    default_dir=$(CDPATH= cd -- "$repo/$default_dir" && pwd) || {
+      printf 'rag: corpus default %s points at a missing directory\n' "$label" >&2
+      continue
+    }
+    printf '%s\t%s\t%s\n' "$label" "$default_dir" "$default_skip" >> "$corpora_file"
+  done < "$defaults_file"
+fi
 : > "$corpora_file.tmp"
 if [ -f "$corpora_file" ]; then cat "$corpora_file" >> "$corpora_file.tmp"; fi
 for entry in $drop_corpora; do
   awk -F'\t' -v label="$entry" '$1 != label' "$corpora_file.tmp" > "$corpora_file.next"
   mv "$corpora_file.next" "$corpora_file.tmp"
+  printf '%s\n' "$entry" >> "$dropped_file"
 done
 if [ -n "$add_corpora" ]; then
   printf '%s\n' "$add_corpora" | while IFS= read -r spec; do
@@ -83,6 +102,11 @@ if [ -n "$add_corpora" ]; then
     awk -F'\t' -v label="$label" '$1 != label' "$corpora_file.tmp" > "$corpora_file.next"
     printf '%s\t%s\t%s\n' "$label" "$dir" "$skip" >> "$corpora_file.next"
     mv "$corpora_file.next" "$corpora_file.tmp"
+    # Registering a label by hand undoes an earlier --drop-corpus.
+    if [ -f "$dropped_file" ]; then
+      grep -vxF -- "$label" "$dropped_file" > "$dropped_file.next" || true
+      mv "$dropped_file.next" "$dropped_file"
+    fi
   done
 fi
 mv "$corpora_file.tmp" "$corpora_file"

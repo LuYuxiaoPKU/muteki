@@ -118,6 +118,11 @@ fi
 if [[ -n "${MUTEKI_KALI_IMAGE:-}" ]]; then
   build_args+=(--build-arg "KALI_IMAGE=${MUTEKI_KALI_IMAGE}")
 fi
+# The project's own notes (corpus `project-kb`) are in the source and are built
+# into every image; this only turns them off.
+if [[ -n "${MUTEKI_PROJECT_KB:-}" ]]; then
+  build_args+=(--build-arg "WORKER_PROJECT_KB=${MUTEKI_PROJECT_KB}")
+fi
 # `--pull` is what makes a build pick up a fresher base, and it is also what
 # fails on a machine that can only reach a mirror. Opting out is explicit.
 pull_flag=--pull

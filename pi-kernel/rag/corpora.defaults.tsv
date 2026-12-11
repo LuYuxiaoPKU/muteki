@@ -1,0 +1,8 @@
+# Corpora this checkout registers for itself (label, directory relative to the
+# repository root, comma-separated path segments to skip). `rag/install.sh`
+# merges these into the machine-local corpora.tsv on every run; a label removed
+# with `--drop-corpus` is remembered locally and not added back.
+#
+# The CTF knowledge base is NOT here: it is a host corpus (`~/ctf-kb`), registered
+# by hand with `--corpus ctf-kb=~/ctf-kb:wordlists` on machines that have it.
+project-kb	pi-kernel/kb

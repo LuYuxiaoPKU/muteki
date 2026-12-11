@@ -14,7 +14,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 const CHUNK = 1200; // characters per chunk
@@ -104,6 +104,10 @@ function gitRoot(dir) {
 }
 
 function gitHead(root) {
+  // Only a corpus that *is* a checkout has a HEAD. A directory inside one does
+  // not: its identity would be the surrounding repository's, and any change to
+  // it would go unnoticed because HEAD would not move.
+  if (gitRoot(root) && resolve(gitRoot(root)) !== resolve(root)) return "unknown";
   try {
     return execFileSync("git", ["-C", root, "rev-parse", "--short=12", "HEAD"], {
       encoding: "utf8",
@@ -222,11 +226,41 @@ function corpus(roots) {
   return entries;
 }
 
+// A corpus without git has no HEAD to compare, so its identity is its content:
+// how many files it holds, how much they weigh, and the newest mtime among
+// them. Without this, `--if-stale` would call such an index current forever and
+// a corpus that is edited in place would only ever be indexed once.
+function contentSignature(entries) {
+  let bytes = 0;
+  let newest = 0;
+  for (const { root, rel } of entries) {
+    try {
+      // `lstat`: a dangling symlink is part of the corpus as a link, and looking
+      // through it would fail on a target that is not.
+      const info = lstatSync(join(root, rel));
+      bytes += info.size;
+      if (info.mtimeMs > newest) newest = info.mtimeMs;
+    } catch {
+      // Listed but unreadable: another process may be rewriting the tree.
+    }
+  }
+  return `${entries.length}:${Math.floor(newest)}:${bytes}`;
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const roots = options.roots.map((dir) => gitRoot(dir) ?? dir);
+  const roots = options.roots.map((dir) => {
+    // A corpus inside a checkout is still only that directory: letting git
+    // answer with the toplevel would silently index the whole repository and
+    // borrow its HEAD as the corpus's identity. Only an exact match is a git
+    // corpus; anything else is walked, like a fetched corpus.
+    const resolved = resolve(dir);
+    const top = gitRoot(resolved);
+    return top && resolve(top) === resolved ? top : resolved;
+  });
   const entries = corpus(roots);
   const head = roots.length === 1 ? gitHead(roots[0]) : "unknown";
+  const signature = head === "unknown" ? contentSignature(entries) : "";
   const indexDir = dirname(options.out);
   mkdirSync(indexDir, { recursive: true });
 
@@ -236,19 +270,25 @@ function main() {
       process.exit(1);
     }
     const meta = summary(options.out);
-    const ok = meta.head === head;
-    console.log(JSON.stringify({ ok, head, built_at: meta.built_at, index: options.out }, null, 2));
+    const ok = meta.head === head && (meta.signature ?? "") === signature;
+    console.log(JSON.stringify({ ok, head, signature, built_at: meta.built_at, index: options.out }, null, 2));
     process.exit(ok ? 0 : 1);
   }
 
   // --if-stale: an index that already describes this corpus, built the way this
   // run would build it, needs no work. The label/paths check matters: changing
-  // either changes what the index contains, and a corpus without git ("unknown")
-  // would otherwise look current forever.
+  // either changes what the index contains. So does the content signature, which
+  // is what tells a corpus without git that its files changed.
   if (options.ifStale && existsSync(options.out)) {
     const previous = summary(options.out);
     const label = options.label || basename(roots[0]);
-    if (previous.head === head && previous.paths === options.paths && previous.label === label && previous.roots === roots.join(" ")) {
+    if (
+      previous.head === head &&
+      (previous.signature ?? "") === signature &&
+      previous.paths === options.paths &&
+      previous.label === label &&
+      previous.roots === roots.join(" ")
+    ) {
       if (!options.quiet) {
         console.log(JSON.stringify({ ...previous, index: options.out, skipped: true }, null, 2));
       } else {
@@ -320,6 +360,7 @@ function main() {
     paths: options.paths,
     label: options.label || basename(roots[0]),
     head,
+    signature,
     built_at: new Date().toISOString(),
     tokenizer: options.tokenizer,
     files: String(indexed),

@@ -103,7 +103,7 @@ else
 fi
 
 # 5. The kernel assets are in place.
-for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/prune-indexed.mjs pi-kernel/rag/install.sh pi-kernel/skills/ctf-tools/SKILL.md pi-kernel/skills/ctf-kb/SKILL.md pi-kernel/skills/host-toolchain/SKILL.md pi-kernel/skills/host-toolchain/scripts/probe.py; do
+for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/scripts/kb-capture.py pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/prune-indexed.mjs pi-kernel/rag/install.sh pi-kernel/rag/corpora.defaults.tsv pi-kernel/kb/README.md pi-kernel/kb/_template.md pi-kernel/skills/ctf-tools/SKILL.md pi-kernel/skills/ctf-kb/SKILL.md pi-kernel/skills/host-toolchain/SKILL.md pi-kernel/skills/host-toolchain/scripts/probe.py; do
   [ -e "$repo/$file" ] || bad "missing kernel asset: $file"
 done
 [ -f "$list" ] && ok "kernel assets present"
@@ -127,6 +127,18 @@ if grep -q 'ctf-kb-src' "$repo/docker/worker/Dockerfile" 2>/dev/null \
   ok "the Worker image indexes and prunes the CTF knowledge base from a build context"
 else
   bad "the Worker image's ctf-kb stage is not wired through the Dockerfile, build.sh and CI"
+fi
+
+# 5d. The project's own CTF notes are a corpus of their own: registered for the
+#     host by corpora.defaults.tsv, staged into the image context, indexed there.
+if grep -q 'project-kb' "$repo/pi-kernel/rag/corpora.defaults.tsv" 2>/dev/null \
+  && grep -q 'corpora.defaults.tsv' "$repo/pi-kernel/rag/install.sh" 2>/dev/null \
+  && grep -q 'pi-kernel/kb' "$repo/scripts/stage_worker_pi_source.sh" 2>/dev/null \
+  && grep -q 'AS project-kb' "$repo/docker/worker/Dockerfile" 2>/dev/null \
+  && grep -q 'project-kb.sqlite' "$repo/docker/worker/Dockerfile" 2>/dev/null; then
+  ok "the project's own CTF notes ship as the corpus project-kb (host and image)"
+else
+  bad "the project-kb corpus is not wired through install.sh, the staging script and the Dockerfile"
 fi
 
 # 6. The vendored Pi source is unmodified and still at the pinned commit.

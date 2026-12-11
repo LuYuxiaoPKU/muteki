@@ -164,8 +164,22 @@ description: 离线 CTF 知识库检索。在做 Web/内网/Pwn/Crypto/逆向/�
 | `wordlists/hashcat-full/` | hashcat 数据：`masks/` 10 个 `.hcmask`（含 rockyou 掩码）、`pcfg/` 概率规则、`tunings/`、`hashcat.hcstat2`、完整官方文档（含 example hashes） |
 | `wordlists/hashcat-rules/` | hashcat `.rule` 规则文件（best64/rockyou-30000 等） |
 
+## 本项目实战语料（`project-kb`）
+
+除上面那份公开语料，本仓库还自带一份**来自真实解题 run** 的笔记：源码树里是 `pi-kernel/kb/`，镜像里是 `/opt/pi-kernel/kb/`，以独立语料 `project-kb` 建索引。它短、贴近本机跑过的题，命中时优先看：
+
+```
+knowledge_search("素材关键词", corpus: "project-kb")   # 先查自己的经验
+knowledge_search("素材关键词")                          # 再查全部语料（含 ctf-kb）
+```
+
+- 索引按绝对路径建，命中给出的就是可直接打开的路径。
+- 每篇四节：题目特征 / 关键步骤 / 可复用命令 / 踩坑；「可复用命令」是当时真正跑通的命令，可以照抄后再改参数。
+- 解完一道题后用 `pi-kernel/scripts/kb-capture.py <run-id>` 从那次 run 的证据生成草稿（自动隐藏 flag 内容与宿主路径），人工补完再提交——这样下一次遇到同类题就能检索到。
+
 ## 检索方法
 
+0. **先查本项目实战语料** —— `knowledge_search(..., corpus: "project-kb")`，见上一节；没有命中再往下走。
 1. **按路径定位**（最快）—— 相对路径清单在 `KNOWLEDGE_INDEX.txt`（2026-12-07 复核，173464 行；文件名以 `_` 开头的文件（含 `__init__.py`）与二进制扩展名不在其中）：
    ```bash
    grep -i 'redis' ~/ctf-kb/KNOWLEDGE_INDEX.txt | head -30

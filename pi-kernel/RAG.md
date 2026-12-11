@@ -203,6 +203,32 @@ no corpus and builds with an empty context and `WORKER_CTF_KB=0`, which leaves
 the second path configured but absent — the extension reports that only in
 `details.skipped`, never in the tool result.
 
+### The project's own corpus (`project-kb`)
+
+The CTF knowledge base is a host corpus: big, offline, present only on machines
+that have it. What this project learns *while solving* is different — small,
+specific to the runs it actually did, and worth versioning with the code. That
+lives in `pi-kernel/kb/`, mirrors the CTF corpus's category layout, and is
+registered as the corpus `project-kb`:
+
+- **In the repository.** `rag/corpora.defaults.tsv` registers it, so
+  `rag/install.sh` builds `pi-home/rag/project-kb.sqlite` on any checkout without
+  a manual `--corpus` line; `--drop-corpus project-kb` is remembered locally and
+  not undone on the next run.
+- **In the image.** Because it travels with the source, the `project-kb` build
+  stage indexes it at `/opt/pi-kernel/kb` whatever the host had: a CI build with
+  no CTF context still ships the project's notes. `WORKER_PROJECT_KB=0` opts out.
+- **Produced from real runs.** `scripts/kb-capture.py <run-id>` reads the run's
+  graph (`observations`, `pocs`) and drafts a note with the evidence already in
+  it — commands included — with flag values and host paths removed. The two
+  sections only a human can write (why this path worked, what was a dead end)
+  stay as prompts; the note is committed when someone fills them in.
+
+A corpus without git has no HEAD, so `build-index.mjs` records a content
+signature (files, newest mtime, total bytes) in its metadata and treats a
+mismatch as staleness. Without it `--if-stale` would consider such an index
+current forever, and an edited corpus would only ever be indexed once.
+
 ## 5. Security
 
 The worker corpora are attack material — payload lists and PoCs written by other
