@@ -16,12 +16,12 @@
 
 ```
 pi-kernel/kb/
-  README.md          # 本文件
+  _README.md         # 本文件
   _template.md       # 复制它开始写
   misc/ web/ pwn/ crypto/ reverse/ ...
 ```
 
-文件名：`<YYYY-MM-DD>-<短横线 slug>.md`。slug 用能被人搜到的词，例如 `space-sound-audio-dtmf-apt.md`。
+文件名：`<YYYY-MM-DD>-<短横线 slug>.md`。以 `_` 开头的文件（本文件与模板）**不参与索引**——它们是语料的家具，模板里的四个标题会命中每一个问题，只会把真正的答案挤出前排。slug 用能被人搜到的词，例如 `space-sound-audio-dtmf-apt.md`。
 
 四节标题是检索质量的关键——`knowledge_search` 的 bm25 权重是 heading 4.0、path 2.0、body 1.0，分块 1200 字符：把可复用的结论写在小标题下、每块只讲一件事。
 

@@ -147,6 +147,11 @@ function wanted(relPath, excluded) {
   const segments = relPath.split("/");
   if (segments.some((segment) => SKIP_SEGMENTS.has(segment) || excluded.has(segment))) return false;
   const name = segments[segments.length - 1];
+  // A leading underscore marks corpus furniture — a template, a README about
+  // the corpus itself. Indexed, they match every question (the template's own
+  // headings are the words every note uses) and push the real answer off the
+  // top of the list.
+  if (name.startsWith("_")) return false;
   if (SKIP_NAME.some((pattern) => pattern.test(name))) return false;
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";

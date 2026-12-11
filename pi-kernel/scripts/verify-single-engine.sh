@@ -103,7 +103,7 @@ else
 fi
 
 # 5. The kernel assets are in place.
-for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/scripts/kb-capture.py pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/prune-indexed.mjs pi-kernel/rag/install.sh pi-kernel/rag/corpora.defaults.tsv pi-kernel/kb/README.md pi-kernel/kb/_template.md pi-kernel/skills/ctf-tools/SKILL.md pi-kernel/skills/ctf-kb/SKILL.md pi-kernel/skills/host-toolchain/SKILL.md pi-kernel/skills/host-toolchain/scripts/probe.py; do
+for file in pi-kernel/pi.lock.json pi-kernel/compat/probe.py pi-kernel/scripts/pi-sync.sh pi-kernel/scripts/pi-build.sh pi-kernel/scripts/kb-capture.py pi-kernel/build/package.json pi-kernel/deletions.txt pi-kernel/rag/knowledge-search.ts pi-kernel/rag/build-index.mjs pi-kernel/rag/prune-indexed.mjs pi-kernel/rag/install.sh pi-kernel/rag/corpora.defaults.tsv pi-kernel/kb/_README.md pi-kernel/kb/_template.md pi-kernel/skills/ctf-tools/SKILL.md pi-kernel/skills/ctf-kb/SKILL.md pi-kernel/skills/host-toolchain/SKILL.md pi-kernel/skills/host-toolchain/scripts/probe.py; do
   [ -e "$repo/$file" ] || bad "missing kernel asset: $file"
 done
 [ -f "$list" ] && ok "kernel assets present"
