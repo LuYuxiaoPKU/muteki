@@ -1,0 +1,58 @@
+---
+title: ctfplus / ctf2 平台取题与提交流程：从 token 到 isCorrect
+category: method/platform
+source_runs: run-0033, run-0043
+date: 2026-12-13
+tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
+---
+
+## 适用信号
+
+- 目标平台是 `www.ctfplus.cn`（学习端）或 `ctf2.dasctf.com`（练习/比赛端）；
+- 页面是 SPA，HTML 里只有 `<div id="root">`，题面/附件都不在 HTML 里；
+- 需要"取到题面与附件""起动态容器""批量提交"中的任意一件事。
+
+## 30 秒判断
+
+1. **能不能匿名读题面？** 能——`getProblemDetailInfo` 匿名可用；但**附件下载、起环境、提交答案**都要 `mario-token`。匿名 404 通常不是题不存在，是没权限。
+2. **两个平台的题库是不是同一套？** 不是。实测公开题单与 BUUCTF 的 Jaccard 仅 0.025，题号不互通——**不要拿一个平台看到的题号去另一个平台找**。
+3. **题号是什么？** `publicId` 形如 `P500`，可写成 `500`/`P500`/题名；"500"这种裸数字未必对应任何题，先 `searchPublicProblem` 搜一遍再下结论。
+
+## 标准流程
+
+1. **取 token**：Firefox 的 `storage/default/https+++www.ctfplus.cn/ls/data.sqlite`，表 `data`，`key='mario-token'`；请求头裸放 `Authorization: <jwt>`（**没有 Bearer**），约 24 小时过期。
+2. **列题库**：`POST /api/problem/searchPublicProblem`，`{pageNum,pageSize,order:3,isSolved:0}`；带 token 才能按 `isSolved` 过滤。
+3. **取详情**：`POST /api/problem/getProblemDetailInfo`，`{id}`；附件只在这里，**接口有约 24 小时配额**，批量拉要落盘复用。
+4. **下附件**：域名 `cdn.ctfplus.cn`；抓下来先 `file`/`zipinfo` 校验（本部署出现过"482 字节 zip"其实是 SPA 回退页）。
+5. **起容器**（动态题）：`POST /api/challenge/start`，返回 `<port>-<uuid>.challenge.ctfplus.cn`；配额常见 3/3。
+6. **提交**：`POST /api/challenge/submit`，`{problemId, flag}`；以响应里的 `isCorrect` 为准，不是 HTTP 200。
+
+## 常见岔路与误判
+
+- **收藏夹当范围**：`favoriteId` 被服务端完全忽略，收藏夹永远不是过滤器。
+- **一份副本提交成功就以为解完**：同一题常有 `1836…` / `1985…` 两份副本，提交只作用于一个，另一份 `isSolved` 仍为 false，必须各自起容器、各自提交。
+- **用已解题"校准"宽松度**：平台对已解题直接短路返回正确，据此判断 flag 语义只会得到假结论。
+- **题面接口当无限量用**：批量拉详情会撞 24 小时配额，先落盘再处理。
+- **把 ctf2 的题号映射到 ctfplus**：题库不同源，先按题名或 publicId 搜，别按序号对。
+
+## 命令清单
+
+```bash
+TOKEN=$(python3 - <<'PY'
+import sqlite3, json, glob
+p = glob.glob('/home/*/.mozilla/firefox/*/storage/default/https+++www.ctfplus.cn/ls/data.sqlite')[0]
+db = sqlite3.connect(f'file:{p}?mode=ro', uri=True)
+print(json.loads(db.execute("select value from data where key='mario-token'").fetchone()[0]))
+PY
+)
+
+BASE=https://www.ctfplus.cn/api
+curl -s -X POST $BASE/problem/searchPublicProblem -H "Authorization: $TOKEN" \
+  -H 'content-type: application/json' -d '{"pageNum":1,"pageSize":100,"order":3,"isSolved":0}'
+curl -s -X POST $BASE/problem/getProblemDetailInfo -H "Authorization: $TOKEN" \
+  -H 'content-type: application/json' -d '{"id":<problemId>}'
+curl -s -X POST $BASE/challenge/start -H "Authorization: $TOKEN" \
+  -H 'content-type: application/json' -d '{"problemId":<problemId>}'
+curl -s -X POST $BASE/challenge/submit -H "Authorization: $TOKEN" \
+  -H 'content-type: application/json' -d '{"problemId":<problemId>,"flag":"<flag>"}'
+```

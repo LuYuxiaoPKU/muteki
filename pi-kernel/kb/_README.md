@@ -16,10 +16,15 @@
 
 ```
 pi-kernel/kb/
-  _README.md         # 本文件
-  _template.md       # 复制它开始写
-  misc/ web/ pwn/ crypto/ reverse/ ...
+  _README.md            # 本文件
+  _template.md          # 案例笔记的模板
+  method/               # 方法层：按域组织的解题思路（先查这一层）
+    platform/ crypto/ forensics/ web/ reverse/ pwn/
+  challenge/            # 案例层：一次真实 run 的单题记录
+    misc/ web/ crypto/ ...
 ```
+
+两层各写各的：**方法层讲"拿到这类信号先做什么"**（判别树 + 标准流程 + 岔路），**案例层讲"这一次是怎么解的"**（证据与命令）。案例层用一行 `[[method 笔记]]` 回链到方法层，内容不重复。搜题时先看方法层，再看案例层。
 
 文件名：`<YYYY-MM-DD>-<短横线 slug>.md`。以 `_` 开头的文件（本文件与模板）**不参与索引**——它们是语料的家具，模板里的四个标题会命中每一个问题，只会把真正的答案挤出前排。slug 用能被人搜到的词，例如 `space-sound-audio-dtmf-apt.md`。
 

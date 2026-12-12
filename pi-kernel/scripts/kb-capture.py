@@ -229,7 +229,7 @@ def main():
 
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     state = os.path.abspath(args.state or os.path.join(repo, ".state"))
-    out_root = os.path.abspath(args.out or os.path.join(repo, "pi-kernel", "kb"))
+    out_root = os.path.abspath(args.out or os.path.join(repo, "pi-kernel", "kb", "challenge"))
 
     document = run_document(state, args.run)
     flags = as_list(document.get("flags")) + as_list(document.get("expected_flags"))
