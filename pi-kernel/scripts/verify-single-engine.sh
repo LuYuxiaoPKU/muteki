@@ -119,12 +119,13 @@ else
 fi
 
 # 5c. The Worker image gets the CTF knowledge base as a named build context (it
-#     is too large to copy into one) and prunes it back to the indexed files.
+#     is too large to copy into one), indexes it, and can prune it to the indexed
+#     files when image size matters more than carrying the raw material.
 if grep -q 'ctf-kb-src' "$repo/docker/worker/Dockerfile" 2>/dev/null \
   && grep -q 'prune-indexed.mjs' "$repo/docker/worker/Dockerfile" 2>/dev/null \
   && grep -q 'ctf-kb-src=' "$repo/docker/worker/build.sh" 2>/dev/null \
   && grep -q 'ctf-kb-src=' "$repo/.github/workflows/release-images.yml" 2>/dev/null; then
-  ok "the Worker image indexes and prunes the CTF knowledge base from a build context"
+  ok "the Worker image indexes the CTF knowledge base from a build context (pruning available)"
 else
   bad "the Worker image's ctf-kb stage is not wired through the Dockerfile, build.sh and CI"
 fi

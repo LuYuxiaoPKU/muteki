@@ -86,12 +86,17 @@ RUN set -eu; \
 # The CTF knowledge base (`pi-kernel/RAG.md`) is a host corpus, not something to
 # fetch: `docker/worker/build.sh` passes it as the named build context
 # `ctf-kb-src`, and a caller that has none (CI, another machine) passes an empty
-# directory with WORKER_CTF_KB=0. It is indexed at the path it will live at, then
-# pruned to exactly what the index covers — the wordlists and binaries the
-# builder skips can never be a hit, and shipping them would add ~5 GB to the
-# image for nothing.
+# directory with WORKER_CTF_KB=0. It is indexed at the path it will live at.
+#
+# The whole tree ships: wordlists and binaries are never a search hit, but a
+# Worker that is told to run a wordlist needs the file, not an index entry. The
+# corpus is indexed without `wordlists` (2.2 GB of tokens that would only dilute
+# ranking), while the files stay readable at `/home/kali/ctf-kb`. Set
+# WORKER_CTF_KB_PRUNE=1 to go back to the pruned image (~4.6 GB smaller) for a
+# deployment that must stay lean.
 FROM node-base AS ctf-kb
 ARG WORKER_CTF_KB=1
+ARG WORKER_CTF_KB_PRUNE=0
 COPY .pi-source/pi-kernel/rag/build-index.mjs .pi-source/pi-kernel/rag/prune-indexed.mjs /opt/muteki/rag/
 COPY --from=ctf-kb-src / /home/kali/ctf-kb/
 RUN set -eu; \
@@ -103,8 +108,10 @@ RUN set -eu; \
         --exclude wordlists \
         --paths absolute \
         --out /home/kali/knowledge/ctf-kb.sqlite; \
-      node /opt/muteki/rag/prune-indexed.mjs \
-        /home/kali/knowledge/ctf-kb.sqlite /home/kali/ctf-kb; \
+      if [ "$WORKER_CTF_KB_PRUNE" = "1" ]; then \
+        node /opt/muteki/rag/prune-indexed.mjs \
+          /home/kali/knowledge/ctf-kb.sqlite /home/kali/ctf-kb; \
+      fi; \
     fi
 
 # The project's own CTF notes (`pi-kernel/kb`, corpus `project-kb`) are part of

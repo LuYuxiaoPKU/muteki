@@ -123,6 +123,11 @@ fi
 if [[ -n "${MUTEKI_PROJECT_KB:-}" ]]; then
   build_args+=(--build-arg "WORKER_PROJECT_KB=${MUTEKI_PROJECT_KB}")
 fi
+# The CTF corpus ships whole by default; MUTEKI_CTF_KB_PRUNE=1 prunes it back to
+# the indexed files for a deployment that has to stay lean.
+if [[ -n "${MUTEKI_CTF_KB_PRUNE:-}" ]]; then
+  build_args+=(--build-arg "WORKER_CTF_KB_PRUNE=${MUTEKI_CTF_KB_PRUNE}")
+fi
 # `--pull` is what makes a build pick up a fresher base, and it is also what
 # fails on a machine that can only reach a mirror. Opting out is explicit.
 pull_flag=--pull

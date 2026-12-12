@@ -190,12 +190,16 @@ WORKER_CTF_KB=0 docker/worker/build.sh                   # build without it
 The corpus cannot go through the build context — 6.2 GB copied for every build —
 so it arrives as a BuildKit named context (`--build-context ctf-kb-src=<dir>`) and
 is indexed at the path it ships at (`/home/kali/ctf-kb`, absolute paths, so a hit
-opens in the container). It is then **pruned to exactly what the index covers**:
-`rag/prune-indexed.mjs` deletes the wordlists, binaries and oversized files the
-builder skipped, and the empty directories they leave. That turns a 6.2 GB corpus
-into ~1.2 GB of readable files next to a 2.23 GB index, where shipping it whole
-would add ~5 GB that no query can ever hit. The measured simulation over `web/`
-kept 22,898 of 23,018 files and every hit still opened.
+opens in the container).
+
+**The whole tree ships by default.** `wordlists` is left out of the *index* (2.2 GB
+of tokens that would only dilute ranking) but its files — and every binary and
+oversized file the builder skips — stay readable at `/home/kali/ctf-kb`, because a
+Worker told to run a wordlist needs the file, not an index entry. That costs ~4.6 GB
+per image; `WORKER_CTF_KB_PRUNE=1` brings back the leaner image, which keeps only
+what the index covers (`rag/prune-indexed.mjs`; the measured simulation over `web/`
+kept 22,898 of 23,018 files and every hit still opened). Choose it when image size
+matters more than having the raw material on hand.
 
 The image sets `PI_KERNEL_RAG_INDEXES` to both indexes, so `knowledge_search`
 answers from the fetched corpora and the CTF knowledge base in one call; CI has
