@@ -91,6 +91,57 @@ impl SharedGraph {
         }
     }
 
+    /// Run `op` inside a deferred transaction — the one to use when `op` only
+    /// reads.
+    ///
+    /// WAL lets readers run alongside one writer, but `BEGIN IMMEDIATE` takes
+    /// the write lock even when the transaction never writes, and that lock is
+    /// exclusive: a snapshot that spends seconds building the board blocks
+    /// every other connection, and whoever waits longer than `busy_timeout`
+    /// gets `SQLITE_BUSY`. That is how a Worker start failed with
+    /// `shared_context_unready: database is locked` on a long run. A deferred
+    /// transaction takes its read snapshot at the first statement, so it is
+    /// just as consistent and excludes nobody.
+    pub(crate) fn with_read_tx<T>(
+        &self,
+        op: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let nested = !self.conn.is_autocommit();
+        if nested {
+            self.conn
+                .execute_batch("SAVEPOINT muteki_read_tx")
+                .map_err(|error| error.to_string())?;
+        } else {
+            self.conn
+                .execute_batch("BEGIN DEFERRED")
+                .map_err(|error| error.to_string())?;
+        }
+        match op() {
+            Ok(val) => {
+                if nested {
+                    self.conn
+                        .execute_batch("RELEASE SAVEPOINT muteki_read_tx")
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    self.conn
+                        .execute_batch("COMMIT")
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(val)
+            }
+            Err(error) => {
+                if nested {
+                    let _ = self.conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT muteki_read_tx; RELEASE SAVEPOINT muteki_read_tx",
+                    );
+                } else {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn review_event(&self, kind: &str, actor: &str, payload: &Value,
         dedupe: &str) -> Result<i64, String> {
         let existing = || self.conn.query_row(

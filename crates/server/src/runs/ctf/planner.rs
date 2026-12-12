@@ -630,7 +630,7 @@ async fn plan_steps_with_role(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Run 不存在".to_owned())?;
     let (full_source, mut snapshot) =
-        graph.with_immediate_tx(|| graph_views(&graph, challenge, &run, max_intents))?;
+        graph.with_read_tx(|| graph_views(&graph, challenge, &run, max_intents))?;
     super::worker::persist_graph_context(&state, run_id, &full_source)?;
     let files=decide_workspace_files_block(&graph, challenge, &session_dir(&state,run_id));
     snapshot["context_objects"].as_array_mut().ok_or("context objects missing")?.push(json!({"id":"workspace_files","type":"workspace","object":files}));
@@ -1177,7 +1177,7 @@ pub(super) fn worker_context(state: &AppState, run_id: &str, intent_id: &str) ->
         .map_err(|error| error.to_string())?
         .ok_or("Run does not exist")?;
     let graph = SharedGraph::open(state, run_id)?;
-    let (full, snapshot) = graph.with_immediate_tx(|| graph_views(&graph, &run, &run, 0))?;
+    let (full, snapshot) = graph.with_read_tx(|| graph_views(&graph, &run, &run, 0))?;
     super::worker::persist_graph_context(state, run_id, &full)?;
     crate::runs::board_context::worker(&snapshot, intent_id)
 }

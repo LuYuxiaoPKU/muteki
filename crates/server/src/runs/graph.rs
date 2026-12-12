@@ -3295,3 +3295,37 @@ pub(crate) fn export_graph_text(conn: &Connection, run_id: &str, run: &Value,
     }
     Ok(output)
 }
+
+#[cfg(test)]
+mod read_tx_tests {
+    use super::*;
+
+    // The failure this guards: a Worker start built the board snapshot inside
+    // `BEGIN IMMEDIATE`. The write lock is exclusive even for a transaction
+    // that never writes, so a second Worker starting at the same moment waited
+    // out its `busy_timeout` and died with
+    // `shared_context_unready: database is locked`.
+    #[test]
+    fn a_read_snapshot_does_not_lock_out_a_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.db");
+        let reader = SharedGraph::open_at(path.clone()).unwrap();
+        let writer = SharedGraph::open_at(path).unwrap();
+        let seq = reader
+            .with_read_tx(|| {
+                // The snapshot is established by the first read, which is what
+                // makes the writer's job interesting.
+                assert_eq!(reader.events().len(), 0);
+                writer
+                    .with_immediate_tx(|| {
+                        Ok(writer.propose_intent("reason", "later", "later", &json!({}), None))
+                    })
+            })
+            .expect("a writer on another connection must not be locked out");
+        assert!(seq > 0);
+        // The read snapshot saw nothing while it was open; once it commits, both
+        // connections see the write that happened alongside it.
+        assert_eq!(reader.events().len(), 1);
+        assert_eq!(writer.events().len(), 1);
+    }
+}
