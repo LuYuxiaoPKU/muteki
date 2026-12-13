@@ -151,7 +151,7 @@ build_one() { # build_one <label> <file> <dir> <skip> [absolute]
 
 if [ "$check" -eq 1 ]; then
   status=0
-  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$rag_dir/index.sqlite" --check || status=1
+  "$node_bin/node" --no-warnings "$builder" --root "$source_root" --out "$rag_dir/index.sqlite" --exclude pi-kernel/kb --check || status=1
   while IFS="$(printf '\t')" read -r label dir skip; do
     [ -n "$label" ] || continue
     printf '%s: ' "$label"
@@ -166,7 +166,9 @@ if [ ! -x "$home_dir/bin/pi" ] && [ "$source_root" = "$repo" ]; then
 fi
 
 printf 'rag: indexing project %s\n' "$source_root" >&2
-build_one project "$rag_dir/index.sqlite" "$source_root" ""
+# The notes under pi-kernel/kb are the project-kb corpus; indexing them twice
+# puts every note in half the result slots.
+build_one project "$rag_dir/index.sqlite" "$source_root" "pi-kernel/kb"
 
 corpora_lines=$indexes_file.corpora
 : > "$corpora_lines"

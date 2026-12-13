@@ -51,18 +51,133 @@ function sourceRoot() {
   return git(["rev-parse", "--show-toplevel"], process.cwd()) || process.cwd();
 }
 
-// "kernel runtime" -> '"kernel" OR "runtime"'; a Chinese run becomes a phrase of
-// single characters, which is how it was indexed.
-function matchExpression(query) {
+// --- relevance gate -------------------------------------------------------
+//
+// The match expression ORs the query's words, so a note containing one common
+// word ("flag", "还原") ranks as a hit for a query it has nothing to do with.
+// Measured on a day of real queries, most of the top hits were of that kind.
+// A hit is kept only when the document as a whole contains enough of the
+// query's weight. A Latin word weighs its length times how rare it is in this
+// corpus; a run of Chinese weighs its length times how rare its commonest
+// character is, so 编码 counts for little and 马赛克 for a lot. A term the
+// corpus does not contain at all weighs nothing: a hash or a flag body is no
+// evidence either way, and neither is a name nobody wrote about.
+const MIN_COVERAGE = 0.3;
+// Coverage alone is not enough: when most of a query's weight comes from terms
+// the corpus never uses, the few common words that remain cover the rest of a
+// small total. A query about 奶龙 with 音频/解码 in it still covers audio notes;
+// it needs 2.5 units of weight to justify an answer.
+const MIN_EVIDENCE = 2.5;
+const LATIN_STOP = new Set(
+  ("a an and are as at be been being but by can could did do does for from had has have how i if in into is it its " +
+    "may might must no not of on or should so than that the their them then there these they this those to was were " +
+    "what when where which who why will with would you your")
+    .split(" "),
+);
+const CANDIDATE_DEPTH = 3;
+const DOC_CHUNKS = 40;
+const DOC_CHARS = 40_000;
+// A term most chunks contain ranks nothing (bm25 gives it no weight), but the OR
+// still walks its whole posting list: on the full corpus a query carrying "3"
+// or "e" took eight seconds. Such terms are dropped from the match while enough
+// others remain; the gate still counts them when they do match.
+const COMMON_SHARE = 0.01;
+const COMMON_FLOOR = 500;
+const MIN_MATCH_TERMS = 3;
+
+function queryTokens(query) {
   const text = String(query ?? "");
-  const cjk = (text.match(CJK_RUN) ?? []).map((run) => `"${run.split("").join(" ")}"`);
-  const latin = text
-    .replace(CJK_RUN, " ")
-    .replace(/[^\p{L}\p{N}_]+/gu, " ")
-    .split(" ")
-    .filter((word) => word.length > 0)
-    .map((word) => `"${word}"`);
-  return [...new Set([...latin, ...cjk])].join(" OR ");
+  const seen = new Set();
+  const out = [];
+  for (const run of text.match(CJK_RUN) ?? []) {
+    if (seen.has(`c:${run}`)) continue;
+    seen.add(`c:${run}`);
+    out.push({ text: run, cjk: true });
+  }
+  // Identifiers stay whole: "CVE-2021-42013" and "2.4.50" are one thing to look
+  // for, and split into parts they are "cve", "2", "4", "50" — all of which a
+  // note about something else can easily contain.
+  const latin = text.replace(CJK_RUN, " ").match(/[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu) ?? [];
+  for (const word of latin) {
+    const trimmed = word.replace(/[._-]+$/, "");
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(`l:${lower}`)) continue;
+    seen.add(`l:${lower}`);
+    out.push({ text: lower, cjk: false });
+  }
+  return out;
+}
+
+function escaped(literal) {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function latinPresent(word, lowerText) {
+  if (lowerText.includes(word)) return true;
+  // "decoding" should find "decode": compare on a stem, anchored at a word start.
+  const stem = word.length >= 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word;
+  if (stem === word || stem.length < 3) return false;
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped(stem)}`, "u").test(lowerText);
+}
+
+// A Chinese run earns its weight in proportion to how many of its adjacent
+// character pairs the document contains: the note about RSA says "低加密指数"
+// where the query said "小公钥指数", and 公钥/指数 still carry the query's intent.
+function cjkCredit(run, text) {
+  if (run.length < 2) return text.includes(run) ? 1 : 0;
+  let present = 0;
+  for (let i = 0; i + 1 < run.length; i += 1) if (text.includes(run.slice(i, i + 2))) present += 1;
+  return present / (run.length - 1);
+}
+
+function coverageOf(tokens, weights, text) {
+  const lower = text.toLowerCase();
+  let total = 0;
+  let present = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const weight = weights[i];
+    if (weight === 0) continue;
+    total += weight;
+    const credit = tokens[i].cjk ? cjkCredit(tokens[i].text, text) : latinPresent(tokens[i].text, lower) ? 1 : 0;
+    present += weight * credit;
+  }
+  return total > 0 ? { coverage: present / total, evidence: present } : { coverage: 1, evidence: 0 };
+}
+
+function weightsFor(index, tokens) {
+  const lnTotal = index.chunks > 0 ? Math.log(1 + index.chunks) : 1;
+  const rarity = (df) => Math.log(1 + index.chunks / (1 + df)) / lnTotal;
+  return tokens.map((token) => {
+    if (token.cjk) {
+      // A run is only as specific as its commonest character: 编码 is in every
+      // other note, 马赛克 is not. A run the corpus never uses cannot match, so
+      // it weighs nothing — a hash or an unseen name is no evidence either way.
+      let worst = 0;
+      for (const character of token.text) {
+        const df = index.docFrequency?.get(character)?.doc ?? 0;
+        if (df > worst) worst = df;
+      }
+      return worst === 0 ? 0 : token.text.length * rarity(worst);
+    }
+    if (LATIN_STOP.has(token.text)) return 0;
+    const df = index.docFrequency?.get(token.text)?.doc ?? 0;
+    if (df === 0) return 0;
+    return token.text.length * rarity(df);
+  });
+}
+
+function expressionFor(index, tokens) {
+  const scored = tokens.map((token) => ({
+    token,
+    df: token.cjk && token.text.length > 1 ? 0 : index.docFrequency?.get(token.text)?.doc ?? 0,
+  }));
+  const common = (df) => df > COMMON_FLOOR && index.chunks > 0 && df / index.chunks > COMMON_SHARE;
+  let kept = scored.filter((entry) => !common(entry.df));
+  if (kept.length < Math.min(MIN_MATCH_TERMS, scored.length)) {
+    kept = [...scored].sort((left, right) => left.df - right.df).slice(0, Math.min(MIN_MATCH_TERMS, scored.length));
+  }
+  return kept.map(({ token }) => (token.cjk ? `"${token.text.split("").join(" ")}"` : `"${token.text}"`)).join(" OR ");
 }
 
 function build(output) {
@@ -89,12 +204,36 @@ function openOne(path) {
     db.close();
     return { error: `${path}: unrecognised index` };
   }
+  // The relevance gate needs a term's document frequency (`fts5vocab`) and, when
+  // the corpus is small enough to be a set of documents, the rest of a
+  // candidate's file. An index built before chunks.path was indexed can still
+  // answer queries; it judges the candidate chunk alone.
+  let docFrequency = null;
+  let docText = null;
+  let chunks = 0;
+  try {
+    // `count(*)` walks every row, and a row here can hold 1,200 characters of
+    // body: on the 1.2M-chunk corpus that is four seconds on the first query.
+    // The build records the count.
+    chunks = Number(meta.chunks) || db.prepare("SELECT count(*) AS n FROM chunks").get().n;
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocab USING fts5vocab(main, chunks_fts, row)");
+    docFrequency = db.prepare("SELECT doc FROM temp.vocab WHERE term = ?");
+    if (db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = 'chunks_path'").get()) {
+      docText = db.prepare(`SELECT heading, body FROM chunks WHERE path = ? LIMIT ${DOC_CHUNKS}`);
+    }
+  } catch {
+    docFrequency = null;
+    docText = null;
+  }
   return {
     db,
     path,
     meta,
     label: meta.label || basename(dirname(path)),
     mtime: statSync(path).mtimeMs,
+    chunks,
+    docFrequency,
+    docText,
   };
 }
 
@@ -176,8 +315,8 @@ export default function knowledgeSearch(pi) {
       if (opened.error) {
         return { content: [{ type: "text", text: opened.error }], details: { error: "knowledge.index_unavailable" } };
       }
-      const expression = matchExpression(params?.query ?? "");
-      if (!expression) {
+      const tokens = queryTokens(params?.query ?? "");
+      if (tokens.length === 0) {
         return { content: [{ type: "text", text: "查询为空：给出关键词、标识符或问题。" }], details: { hits: 0 } };
       }
       const limit = Math.min(Math.max(Number(params?.limit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
@@ -195,19 +334,71 @@ export default function knowledgeSearch(pi) {
       }
 
       const sql = `
-        SELECT c.path, c.line, c.heading, snippet(chunks_fts, 2, '[', ']', ' … ', 16) AS body
+        SELECT c.path, c.line, c.heading, c.body AS full, snippet(chunks_fts, 2, '[', ']', ' … ', 16) AS body
         FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
         WHERE chunks_fts MATCH ?${prefix ? " AND c.path LIKE ?" : ""}
         ORDER BY bm25(chunks_fts, 2.0, 4.0, 1.0) LIMIT ?`;
       const perIndex = [];
+      let filtered = 0;
       for (const index of selected) {
+        const started = Date.now();
         try {
+          const expression = expressionFor(index, tokens);
+          if (!expression) {
+            perIndex.push([]);
+            continue;
+          }
           const statement = index.db.prepare(sql);
-          const rows = prefix ? statement.all(expression, `${prefix}%`, limit) : statement.all(expression, limit);
-          perIndex.push(rows.map((row) => ({ ...row, label: index.label })));
+          const depth = limit * CANDIDATE_DEPTH;
+          const rows = prefix ? statement.all(expression, `${prefix}%`, depth) : statement.all(expression, depth);
+          const weights = index.docFrequency ? weightsFor(index, tokens) : [];
+          const gated = weights.some((weight) => weight > 0);
+          // Score the document, not the chunk: a note's subject is often in a
+          // different chunk than the one that matched. Where the index cannot
+          // give the whole file, the candidates from it are the best one can do.
+          const chunksByPath = new Map();
+          if (gated && !index.docText) {
+            for (const row of rows) {
+              chunksByPath.set(row.path, `${chunksByPath.get(row.path) ?? row.path}\n${row.full ?? ""}`.slice(0, DOC_CHARS));
+            }
+          }
+          const wholeFiles = new Map();
+          const textOf = (row) => {
+            if (!gated) return row.path;
+            if (!index.docText) return cjkJoin(chunksByPath.get(row.path) ?? row.path);
+            let text = wholeFiles.get(row.path);
+            if (text !== undefined) return text;
+            try {
+              const parts = index.docText.all(row.path);
+              text = `${row.path}\n${parts.map((part) => `${part.heading || ""}\n${part.body}`).join("\n")}`;
+            } catch {
+              text = "";
+            }
+            // The index stores Chinese one character per token ("低 指 数 开 方")
+            // so FTS5 can match it; the gate compares phrases, so it needs the
+            // characters back together.
+            text = cjkJoin((text || `${row.path}\n${row.full ?? ""}`).slice(0, DOC_CHARS));
+            wholeFiles.set(row.path, text);
+            return text;
+          };
+          const kept = [];
+          for (const row of rows) {
+            const { coverage, evidence } = gated ? coverageOf(tokens, weights, textOf(row)) : { coverage: 1, evidence: 0 };
+            if (coverage < MIN_COVERAGE || evidence < MIN_EVIDENCE) {
+              filtered += 1;
+              continue;
+            }
+            const { full, ...rest } = row;
+            kept.push({ ...rest, label: index.label, coverage: Math.round(coverage * 100) / 100 });
+          }
+          kept.sort((left, right) => (right.coverage ?? 0) - (left.coverage ?? 0));
+          perIndex.push(kept.slice(0, limit));
+          if (process.env.PI_KERNEL_RAG_DEBUG) {
+            process.stderr.write(`rag: ${index.label} candidates=${rows.length} kept=${kept.length} ${Date.now() - started}ms\n`);
+          }
         } catch (error) {
           perIndex.push([]);
-          if (perIndex.every((rows) => rows.length === 0)) {
+          if (perIndex.every((rows) => rows.length === 0) && filtered === 0) {
             return {
               content: [{ type: "text", text: `查询失败（${index.label}）：${error.message}` }],
               details: { error: "knowledge.query_failed" },
@@ -239,8 +430,9 @@ export default function knowledgeSearch(pi) {
       }
       if (opened.failures?.length) notes.push(...opened.failures);
       if (merged.length === 0) {
-        const text = [`没有命中（语料：${corpora.join("、")}）。`, ...notes].join("\n");
-        return { content: [{ type: "text", text }], details: { hits: 0, corpora, skipped: opened.skipped } };
+        const weak = filtered > 0 ? [`${filtered} 条命中与查询只共用一个常用词（覆盖度低于 ${MIN_COVERAGE}），已丢弃。`] : [];
+        const text = [`没有命中（语料：${corpora.join("、")}）。`, ...weak, ...notes].join("\n");
+        return { content: [{ type: "text", text }], details: { hits: 0, filtered, corpora, skipped: opened.skipped } };
       }
       let budget = MAX_CHARS;
       const blocks = [];
@@ -260,6 +452,7 @@ export default function knowledgeSearch(pi) {
         content: [{ type: "text", text }],
         details: {
           hits: blocks.length,
+          filtered,
           corpora,
           skipped: opened.skipped,
           indexes: opened.indexes.map((index) => ({ label: index.label, path: index.path, built_at: index.meta.built_at })),

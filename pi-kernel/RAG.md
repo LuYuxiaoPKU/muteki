@@ -117,9 +117,11 @@ pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
 - **Corpus: the whole project, decided by git.** `build-index.mjs` indexes
   `git ls-files --cached --others --exclude-standard`, so tracked files plus
   untracked-but-not-ignored ones are in, and `.gitignore` is the single answer to
-  what is never indexed (secrets, build output, `pi-home`, `.state`). On this
-  checkout: 3,510 files, 52,962 chunks, 107 MB index, 2.4 s to build. Binary
-  files, files over 1.2 MB and lockfiles are listed as skipped.
+  what is never indexed (secrets, build output, `pi-home`, `.state`), and
+  `pi-kernel/kb` — those notes are the `project-kb` corpus, and indexing them
+  twice puts every note in half the result slots. On this checkout: 3,516 files,
+  53,154 chunks, 53 MB index, 2.4 s to build. Binary files, files over 1.2 MB and
+  lockfiles are listed as skipped.
 - **More corpora, same tool.** `install.sh --corpus label=dir[:skip,…]` builds
   one index per corpus, records it in `rag/corpora.tsv` (so a later run refreshes
   it) and writes `rag/indexes.txt`, which the launcher turns into
@@ -133,6 +135,21 @@ pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
   trigram index (measured: 3.0x the size, 6x the build time).
 - **Ranking.** `bm25` with the path weighted 2x and headings 4x, so a filename
   or a section title outranks a passing mention in a body.
+- **Relevance gate.** The match expression ORs the query's words, so a note that
+  shares one common word ("flag", "还原") used to rank as an answer to a query it
+  had nothing to do with — on a day of real queries most top hits were of that
+  kind. A candidate is now kept only when its *document* covers enough of the
+  query: a Latin word weighs its length times how rare it is in the corpus, a run
+  of Chinese weighs its length times how rare its commonest character is —
+  `编码` is in every other note, `马赛克` is not — and earns that weight in
+  proportion to the adjacent character pairs the document contains, so
+  `小公钥指数` still finds a note that says `低加密指数`. Terms the corpus does not
+  contain are left out of the total. The floor is 30% of that weight and 2.5
+  units of it; a query that only found such weak hits says so instead of
+  answering with noise. Terms that most chunks contain are also dropped from the
+  match expression itself: they cannot rank anything, but the OR still walks
+  their posting lists, and one query carrying `3` took eight seconds on the full
+  corpus.
 - **Tool.** `knowledge_search(query, path_prefix?, limit?)` returns at most 12
   hits (default 6) inside a 3,000-character budget, each as
   `<<<knowledge path:line (heading)>>>` plus a snippet — it cannot return a file,

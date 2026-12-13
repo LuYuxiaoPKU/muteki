@@ -146,6 +146,12 @@ function walk(dir, root, out = []) {
 function wanted(relPath, excluded) {
   const segments = relPath.split("/");
   if (segments.some((segment) => SKIP_SEGMENTS.has(segment) || excluded.has(segment))) return false;
+  // An exclusion containing a slash is a path prefix ("pi-kernel/kb"), so one
+  // directory inside a corpus can be left to another corpus without naming
+  // every directory called "kb".
+  for (const entry of excluded) {
+    if (entry.includes("/") && (relPath === entry || relPath.startsWith(`${entry}/`))) return false;
+  }
   const name = segments[segments.length - 1];
   // A leading underscore marks corpus furniture — a template, a README about
   // the corpus itself. Indexed, they match every question (the template's own
@@ -315,6 +321,10 @@ function main() {
   db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
   db.exec("CREATE TABLE files (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, sha256 TEXT)");
   db.exec("CREATE TABLE chunks (id INTEGER PRIMARY KEY, path TEXT, heading TEXT, line INTEGER, body TEXT)");
+  // The search tool reads a candidate's other chunks to judge whether the
+  // document as a whole is about the query; without this the lookup is a scan
+  // of every chunk in the corpus and the gate becomes slower than the search.
+  db.exec("CREATE INDEX chunks_path ON chunks(path)");
   const tokenize = options.tokenizer === "trigram"
     ? "trigram case_sensitive 0"
     : "unicode61 remove_diacritics 2";
