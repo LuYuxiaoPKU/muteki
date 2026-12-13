@@ -11,6 +11,8 @@ JWT alg none 伪造 admin
 PHP 反序列化 POP 链 魔术方法
 Java 反序列化 gadget TemplatesImpl
 SQL 注入 双写 extractvalue 分块
+SoapClient user_agent CRLF 请求走私 localhost eval
+软 404 源码备份 www.zip 响应体积
 
 # PWN
 堆题 tcache 投毒
