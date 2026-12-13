@@ -61,8 +61,8 @@ DOC_SQL = "SELECT heading, body FROM chunks WHERE path = ? LIMIT 40"
 COMMON_SHARE = 0.01
 COMMON_FLOOR = 500
 MIN_MATCH_TERMS = 3
-MIN_COVERAGE = 0.3
-MIN_EVIDENCE = 2.5
+MIN_COVERAGE = 0.5
+MIN_EVIDENCE = 1.0
 CANDIDATE_DEPTH = 3
 DOC_CHARS = 40000
 LATIN_STOP = frozenset(
@@ -141,7 +141,9 @@ def weights_for(index, tokens):
     for text, cjk in tokens:
         if cjk:
             worst = max((df_of(character) for character in text), default=0)
-            weights.append(len(text) * rarity(worst) if worst else 0.0)
+            # A Chinese run whose characters the corpus never uses is a word it
+            # has no note about; it weighs full and earns nothing.
+            weights.append(len(text) * rarity(worst) if worst else float(len(text)))
         elif text in LATIN_STOP:
             weights.append(0.0)
         else:

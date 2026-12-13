@@ -62,12 +62,14 @@ function sourceRoot() {
 // character is, so 编码 counts for little and 马赛克 for a lot. A term the
 // corpus does not contain at all weighs nothing: a hash or a flag body is no
 // evidence either way, and neither is a name nobody wrote about.
-const MIN_COVERAGE = 0.3;
-// Coverage alone is not enough: when most of a query's weight comes from terms
-// the corpus never uses, the few common words that remain cover the rest of a
-// small total. A query about 奶龙 with 音频/解码 in it still covers audio notes;
-// it needs 2.5 units of weight to justify an answer.
-const MIN_EVIDENCE = 2.5;
+// Half the query's weight has to be in the document. A note that shares one
+// generic word covers a few percent; the right note for `RSA 指数` covers all
+// of it, and a note about a challenge the corpus never wrote down covers none of
+// the words that name it.
+const MIN_COVERAGE = 0.5;
+// The floor only rejects queries that carry almost nothing to match — `P500`
+// alone, a single digit — where a coverage of 1 is meaningless.
+const MIN_EVIDENCE = 1.0;
 const LATIN_STOP = new Set(
   ("a an and are as at be been being but by can could did do does for from had has have how i if in into is it its " +
     "may might must no not of on or should so than that the their them then there these they this those to was were " +
@@ -151,14 +153,18 @@ function weightsFor(index, tokens) {
   return tokens.map((token) => {
     if (token.cjk) {
       // A run is only as specific as its commonest character: 编码 is in every
-      // other note, 马赛克 is not. A run the corpus never uses cannot match, so
-      // it weighs nothing — a hash or an unseen name is no evidence either way.
+      // other note, 马赛克 is not. A run whose characters this corpus never uses
+      // at all is a word it has no note about — 奶龙, 兽音译者 — so it weighs
+      // full and earns nothing, and a query built from such words fails the gate
+      // however many generic words it also carries. A Latin identifier missing
+      // from the corpus is not the same thing (notes write Martin M1 where the
+      // query says Martin1), so those still weigh nothing.
       let worst = 0;
       for (const character of token.text) {
         const df = index.docFrequency?.get(character)?.doc ?? 0;
         if (df > worst) worst = df;
       }
-      return worst === 0 ? 0 : token.text.length * rarity(worst);
+      return worst === 0 ? token.text.length : token.text.length * rarity(worst);
     }
     if (LATIN_STOP.has(token.text)) return 0;
     const df = index.docFrequency?.get(token.text)?.doc ?? 0;
@@ -394,7 +400,7 @@ export default function knowledgeSearch(pi) {
           kept.sort((left, right) => (right.coverage ?? 0) - (left.coverage ?? 0));
           perIndex.push(kept.slice(0, limit));
           if (process.env.PI_KERNEL_RAG_DEBUG) {
-            process.stderr.write(`rag: ${index.label} candidates=${rows.length} kept=${kept.length} ${Date.now() - started}ms\n`);
+            process.stderr.write(`rag: ${index.label} candidates=${rows.length} kept=${kept.length} ${Date.now() - started}ms\n  ${expression}\n`);
           }
         } catch (error) {
           perIndex.push([]);
@@ -453,6 +459,7 @@ export default function knowledgeSearch(pi) {
         details: {
           hits: blocks.length,
           filtered,
+          coverage: merged.slice(0, blocks.length).map((row) => row.coverage),
           corpora,
           skipped: opened.skipped,
           indexes: opened.indexes.map((index) => ({ label: index.label, path: index.path, built_at: index.meta.built_at })),

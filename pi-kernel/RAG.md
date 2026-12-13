@@ -143,11 +143,15 @@ pi-kernel/pi-home/rag/index.sqlite   # the index (gitignored, kernel-owned)
   of Chinese weighs its length times how rare its commonest character is —
   `编码` is in every other note, `马赛克` is not — and earns that weight in
   proportion to the adjacent character pairs the document contains, so
-  `小公钥指数` still finds a note that says `低加密指数`. Terms the corpus does not
-  contain are left out of the total. The floor is 30% of that weight and 2.5
-  units of it; a query that only found such weak hits says so instead of
-  answering with noise. Terms that most chunks contain are also dropped from the
-  match expression itself: they cannot rank anything, but the OR still walks
+  `小公钥指数` still finds a note that says `低加密指数`. A Latin word the corpus
+  does not contain is left out of the total (`Martin1` is written `Martin M1` in
+  the note), but a run of Chinese whose characters the corpus never uses counts
+  in full and earns nothing: it names something the corpus has no note about, so
+  `奶龙 我是奶龙 音频 解码` cannot pass on 音频 and 解码. Half that weight has to
+  be covered, and at least one unit of it, so that a query carrying nothing but a
+  digit is not answered either. A query that only found weak hits says so instead
+  of answering with noise. Terms that most chunks contain are also dropped from
+  the match expression itself: they cannot rank anything, but the OR still walks
   their posting lists, and one query carrying `3` took eight seconds on the full
   corpus.
 - **Tool.** `knowledge_search(query, path_prefix?, limit?)` returns at most 12
