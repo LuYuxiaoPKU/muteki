@@ -27,6 +27,17 @@ tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
 5. **起容器**（动态题）：`POST /api/challenge/start`，返回 `<port>-<uuid>.challenge.ctfplus.cn`；配额常见 3/3。
 6. **提交**：`POST /api/challenge/submit`，`{problemId, flag}`；以响应里的 `isCorrect` 为准，不是 HTTP 200。
 
+### 两套账本：凭证、身份、题号都不互通
+
+- `ctf2.dasdctf.com` 用 PAT（`CTF2_TOKEN`），`www.ctfplus.cn` 用 `mario-token` JWT；PAT 打学习端实测 401，JWT 打 CTF2 实测 `TOKEN_EXPIRED`。
+- 同一个人在两边的 id 不同：CTF2 是 UUID，学习端是 20 位数字 id；拿一边的 id 去调另一边的 `userId` 接口只会得到空进度。
+- 题号空间不同（一边是 practice ground/challenge UUID，一边是 `P` 编号），通过/积分也不共享；同一道题要在目标平台各自提交（卡片 `r101-two-ledgers-ctf2-ctfplus`）。
+
+### 批量选题：先分页清点，再按附件/容器过滤
+
+- CTF2 练习场：逐场 `user_get_practice_id_challenges --param id=<GID> --param unsolved_only=true --param difficulty=Easy --param limit=100 --param page=N`，汇总去重后筛 `has_attachments=true` 且 `has_container=false`；run-0041 实测 1899 道未解 Easy 里静态附件题 300 道。
+- 学习端：`searchPublicProblem` 的 `isSolved=0` 并不可靠（见平台卡片 `r402`），真未解用 `getSolveRecord` / `getUserProgressByTag` 现拉；默认 `order=3`（最多完成）适合优先做经典题（卡片 `r102-static-easy-pool`）。
+
 ## 常见岔路与误判
 
 - **收藏夹当范围**：`favoriteId` 被服务端完全忽略，收藏夹永远不是过滤器。

@@ -10,7 +10,7 @@
 | 宿主索引 | `pi-kernel/pi-home/rag/project-kb.sqlite`（`pi-kernel/rag/install.sh` 维护） |
 | 镜像内索引 | `/home/kali/knowledge/project-kb.sqlite`（构建时生成） |
 
-它与宿主那份 `~/ctf-kb` 并列，不是它的子目录：这里的笔记随仓库、随 Worker 镜像发货，CI 也能带上；那份 6.2 GB 的语料只在有它的机器上存在。
+它与宿主那份 `~/ctf-kb` 并列，不是它的子目录：这里的笔记随仓库、随 Worker 镜像发货，CI 也能带上；那份 6.2 GB 的语料只在有它的机器上存在。两套语料的入库方式、门禁与递归改进流程见 [`_OPERATIONS.md`](_OPERATIONS.md)。
 
 ## 一篇笔记长什么样
 
@@ -42,7 +42,10 @@ pi-kernel/kb/
    草稿来自 `.state/graphs/<run>/shared_graph.db` 的 `observations` 与 `pocs`（含本次真正跑通的命令），加上 `runs` 文档里的题目元信息。
 
 2. 人工补「为什么」——工具只摘录证据，不编解释。判断标准：三个月后的自己只看这一篇，能不能据此重做一遍。
-3. 提交。索引在宿主上由 `pi-kernel/rag/install.sh` 刷新（它会自己发现内容变了），镜像则要重建才带上新笔记。
+3. 历史 writeup 也可以批量导入：`python3 pi-kernel/scripts/import-writeups.py <writeup 根目录>`。
+   它按 `<problem>/writeup.md` 读入，统一成上面四节，并在导入时脱敏（flag、token、宿主路径、
+   非回环 IP 一律替换；`结论` 里只有答案的段落会被丢掉）。导入后仍需人工补「为什么」。
+4. 提交。索引在宿主上由 `pi-kernel/rag/install.sh` 刷新（它会自己发现内容变了），镜像则要重建才带上新笔记。
 
 ## 不允许出现的东西
 

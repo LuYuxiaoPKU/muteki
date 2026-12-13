@@ -1,0 +1,52 @@
+# project-kb 探针集：每行一个"知识库应该答得上"的问题。
+# 用法：python3 pi-kernel/scripts/kb-probe.py pi-kernel/kb/_probes.txt
+# 判读：MISS = 方法层/案例层缺内容；HIT 但 top-1 不是预期笔记 = 标题或正文缺关键词。
+# 这个文件以 _ 开头，不参与索引；改完笔记后重跑，比较 before/after 的 hit 数。
+
+# Web
+云元数据 SSRF 临时凭证 读 S3
+上传 .htaccess 改 PHP handler
+JWT alg none 伪造 admin
+无回显 SSTI 写静态文件
+PHP 反序列化 POP 链 魔术方法
+Java 反序列化 gadget TemplatesImpl
+SQL 注入 双写 extractvalue 分块
+
+# PWN
+堆题 tcache 投毒
+格式化字符串 改 GOT
+栈迁移 leave ret
+seccomp ORW
+栈溢出 canary 泄露
+
+# Reverse
+PyInstaller CArchive 脱壳
+UPX 内存 dump
+Android APK native 校验
+白盒 AES 逆向
+反调试 IsDebuggerPresent 诱饵
+
+# Misc
+PNG IHDR 高度修复
+盲水印 FFT 解码
+zip 已知明文 deflate 压缩字节
+音频 DTMF 口令
+Minecraft 存档 命令块
+Base 家族 解码链
+截图 OCR 多尺度投票
+pcap 冰蝎 蚁剑 解码
+USB 键盘流量 五笔
+蓝牙 OBEX 拼接
+
+# Crypto
+RSA dp 泄漏 分解 n
+小私钥 半收敛子
+LCG 格攻击
+n=p²q hint gcd
+Paillier 短周期 LLL
+
+# 平台
+平台回执 accepted earned_points
+容器 ingress 0 字节
+两套账本 凭证 不互通
+静态 Easy 池 清点
