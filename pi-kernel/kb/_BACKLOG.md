@@ -5,40 +5,51 @@
 > 有对应案例/方法笔记。两项都没有 = 未入库，进下面的队列。
 > 本文件以 `_` 开头，不参与索引。每完成一项就把它移到「已完成」并写一句证据链接。
 
-## 1. run 覆盖核对（2026-12-13）
+## 1. run 覆盖核对（2026-12-13 删除前终审）
 
-| run | obs | ctf-kb | project-kb | 状态 | 下一步 |
-|---|---:|---|---|---|---|
-| run-0007 | — | 无单篇 DIGEST；`misc/ctfplus-learning/` 的 PLATFORM/TRAPS/P2/BATCH2 + 12 卡覆盖 | — | 已入 | — |
-| run-0009 | 2 | `misc/ctfplus-run0009/` 18 卡 | `challenge/web/...fat-free...` | 已入 | — |
-| run-0019 | 41 | `misc/ctf2/RUN-0019.md` | — | 已入 | — |
-| run-0021 | 11 | `misc/ctf2/RUN-0021.md` | `challenge/misc/...last-qso...` | 已入 | — |
-| run-0023 | 10 | 无 DIGEST | `challenge/misc/...space-sound...` | **部分** | 补一页 3 行 DIGEST 指向案例（P2） |
-| run-0025 | 35 | 无 | 无 | **未入** | 做「打码图定量取证」DIGEST + 1–2 张卡（P0） |
-| run-0031 | — | `misc/ctf2/RUN-0031.md` + 13 卡 | — | 已入 | — |
-| run-0033 | 360 | `misc/ctf2/RUN-0033.md` + 7 卡 | 4 篇案例 | 已入 | — |
-| run-0041 | 14 | `misc/ctfplus-run0041/` 6 卡 | — | 已入 | — |
-| run-0043 | 532 | `misc/ctfplus-run0043/` 11 卡 | — | 已入 | — |
-| run-0045 | 497 | `misc/ctfplus-run0045/` 16 卡 | — | 已入 | — |
-| run-0047 | 3 | 无 | 无 | **记录级** | 只有「题目信息/KB 检索/代理可达」三条，不成 DIGEST；在 ctf-kb `INDEX.md` 记一行（P1） |
-| run-0049 | 1 | 无 | 无 | **记录级** | 只有题目信息，启动即停；同上记一行（P1） |
+`.state/graphs/` 现存 12 个 run。下表同时收录 graph 已不在、但知识已落盘的旧 run；
+「已入」均指对应目录/文件实际存在，不是计划。
 
-## 2. 桌面端会话核对
+| run | 现存证据 | 落点 | 状态 | 备注 |
+|---|---|---|---|---|
+| run-0007 | graph 已不在 | `ctfplus-learning/`：12 卡 + PLATFORM/TRAPS/P2/BATCH2 | 已入 | 学习端首轮 |
+| run-0009 | 2 obs | `ctfplus-run0009/`：DIGEST + 18 卡 + PLATFORM/TRAPS | 已入 | |
+| run-0015 | graph 已不在 | `ctf2/DIGEST.md` 主篇 + t001–t036 | 已入 | CTF² 练习场批量 |
+| run-0019 | 41 obs | `ctf2/RUN-0019.md` + STEP-INDEX | 已入 | |
+| run-0021 | 11 obs | `ctf2/RUN-0021.md`；案例 `last-qso` | 已入 | |
+| run-0023 | 10 obs | 案例 `space-sound`；`wxjxxw-2026/` 平台篇 | 已入 | 音频链进案例，SessionStore/submitLog 进平台篇 |
+| run-0025 | 35 obs | — | **跳过** | 用户定：最后未解出，不入库 |
+| run-0027 | graph 已不在 | `wxjxxw-2026/DIGEST.md`（40 题矩阵）+ w001–w014 | 已入 | 与 run-0035 合并消化 |
+| run-0031 | graph 已不在 | `ctf2/RUN-0031.md` + t037–t049（13 卡） | 已入 | |
+| run-0033 | 360 obs | `ctf2/RUN-0033.md` + t050–t056（7 卡）+ 4 篇案例 | 已入 | |
+| run-0035 | graph 已不在 | `wxjxxw-2026/RUN-0035.md` + w015–w021（6 卡） | 已入 | |
+| run-0041 | 14 obs | `ctfplus-run0041/`：DIGEST + 6 卡 | 已入 | |
+| run-0043 | 532 obs | `ctfplus-run0043/`：DIGEST + 11 卡 | 已入 | 246 道容器题按一条流水线消化 |
+| run-0045 | 497 obs | `ctfplus-run0045/`：DIGEST + 16 卡 | 已入 | |
+| run-0047 | 3 obs | — | **记录级** | 仅题面 + 出口可达；SSRF 清单已由 c012/t006/t038、代理结论由 r405 覆盖 |
+| run-0049 | 2 obs | — | **记录级** | 仅题面，启动即停 |
+| run-0051 | 1 obs | — | **记录级** | UNICTF2025「Subgroup-Scribe」：32-bit 分组、四重旋转/四腔迭代、双输入差分相关 ⇒ 差分/DPA；启动即停，未解 |
 
-`mcp__ccd_session_mgmt__list_sessions` 列出的 9 个会话逐个看过：
+**删除前的结论**：CTF 知识已全部落盘。会随 graph 删除而消失的只有 0047/0049/0051 的
+题面原文（无解法、无新技法）；0047 的可复用结论都已在卡片里。run-0025 按用户决定跳过。
+`shared/` 工作目录此前已清理，本次删除的是 observation/graph 本身。
 
-- `消化数据`、`KB搭建`（cwd `~/ctf-kb`）：建库过程会话，产出就是 ctf-kb 本身，已入；
-- `muteki 与 DSH 单内核 Agent 架构`、`Muteki 项目设置`、`停止 run-0033 并恢复 run-0027`：
-  架构/运维会话，产物是仓库代码与运维脚本，不是 CTF 知识；
-- `skill.tar.gz 导入`、`Mamba 环境搭建`、`Deepseek harness 启动脚本`、`问候`：环境/琐事。
+## 2. 桌面端会话核对（2026-12-13 复核，10 个）
 
-结论：没有「解了题但没入库」的桌面端会话。真正未入的只有上面的 run-0025（以及两件记录级）。
+| 会话 | cwd | 性质 | 是否需入库 |
+|---|---|---|---|
+| 消化数据、KB搭建 | `~/ctf-kb` | 建库过程会话 | 产物就是 ctf-kb，已入 |
+| muteki 与 DSH 单内核 Agent 架构、Muteki 项目设置 (fork)、Muteki 项目 (fork, archived) | `~/muteki*` | 架构/配置 | 产物是仓库代码与提交，已入 |
+| 停止 run-0033 并恢复 run-0027 | `~/muteki` | 运维 | 409 `stop_pending` 结论本次补进 `pi-kernel/README.md` |
+| skill.tar.gz 导入、Mamba 环境搭建、Deepseek harness 启动脚本、问候 | `~/ctf-skills` 等 | 环境/琐事 | 无 CTF 知识 |
+
+结论：没有「解了题但没入库」的桌面端会话。
 
 ## 3. 其它待办（与 run 无关，按优先级）
 
 - **P1｜run-0007 的 5 条未成卡技法**：H5（套娃/伪加密 zip 的实际提取步骤）、H12（Excel
   取证的筛选与去重脚本）、J4（平坦化去混淆工具链）、J5（pyc 游戏）、J6（VBS/驱动）。
-  当时报告只留了题名/元数据，等新 run 证据再从 `BATCH2.md` 升卡。
+  当时报告只留了题名/元数据；graph 已不在，等新 run 证据再从 `BATCH2.md` 升卡。
 - **P2｜方法层 crypto 的空白**：目前只有 `RSA-判别树` 与 `对称与伪随机`；格（LLL/CVP）、
   ECC、签名（DSA/ECDSA nonce）还没有方法笔记。至少要三篇，写之前把探针补进 `_probes.txt`。
 - **P2｜ctf-kb 卡片与 project-kb 的交叉引用**：现在方法笔记里的 `r103`、`t001` 是文本引用；
@@ -46,15 +57,17 @@
 - **P3｜Worker 镜像重建**：容器里的 Worker 仍用旧索引，新笔记只在宿主可见；重建命令见
   `pi-kernel/scripts/pi-build.sh`。
 
-## 4. 已完成（本次）
+## 4. 已完成（累计）
 
 - run-0041 / run-0043 / run-0045：DIGEST + 33 张卡，扫描均 `clean` 并签字。
 - 31 篇历史 writeup：脱敏导入 `challenge/`（含置换态/base64 态 flag 的清除）。
 - 方法层四篇（web/reverse/pwn/misc）+ 平台笔记补两节；探针 36/36。
 - ctf-kb 记账：`KNOWLEDGE_INDEX.txt` / `INDEX.md` / `AGENTS.md` / `_commits.tsv` 全部更新。
+- run-0047 / run-0049：记录级核对完成，无可入材料。
 
 ## 变更记录
 
 | 日期 | 改动 | 触发 |
 |---|---|---|
 | 2026-12-13 | 首版：run 覆盖表、桌面会话核对、P0–P3 队列 | 用户要求「检查已完成的会话是否未入库」 |
+| 2026-12-13 | 删除前终审：补 run-0015/0027/0035/0051，run-0025 标跳过，桌面会话复核到 10 个 | 用户「最后确认是否都已消化，即将清除历史会话」 |

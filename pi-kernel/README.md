@@ -108,6 +108,16 @@ pi-kernel/compat/e2e.py                      # does the server drive it end to e
 pi-kernel/scripts/verify-single-engine.sh    # is this tree still pi-only?
 ```
 
+## Troubleshooting
+
+`POST /api/runs/<id>/start` returning `409 run.stop_pending` means an older
+`runner_stop_intents` row is still `pending` for that run, not that it is active:
+`check_stop_pending` (`crates/server/src/runs/mod.rs`) rejects the start and the
+2s settle loop can stay stuck. Restarting the Muteki service runs
+`control_journal::recover_all → runner_stop_recovery::settle` and clears it.
+Re-sending `stop` also settles the row, but rewrites `outcome_reason` on an
+already-finished run, so prefer the restart.
+
 ## Where the kernel is wired in
 
 | Layer | File | What it does |
