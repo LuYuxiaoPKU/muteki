@@ -13,6 +13,7 @@ Java 反序列化 gadget TemplatesImpl
 SQL 注入 双写 extractvalue 分块
 SoapClient user_agent CRLF 请求走私 localhost eval
 软 404 源码备份 www.zip 响应体积
+JWT 弱密钥 admin 上传 四文件 缓存竞态
 
 # PWN
 堆题 tcache 投毒
