@@ -29,10 +29,13 @@
 | run-0047 | 3 obs + `shared/` | `ctfplus-run0047/`：DIGEST + 2 卡；案例 `ez-ssrf` | 已入 | graph 只记了 3 条，但 `winner.json`/`access.md` 证明已解，按完整利用链补消化 |
 | run-0049 | 10 obs + `shared/` | `ctfplus-run0049/`：DIGEST + 1 卡；案例 `yaklang-jwt` | 已入（WP 来源） | flag 来自官方题解；本地前半链实测，实例 502 未在线复核 |
 | run-0051 | 1 obs | — | **记录级** | UNICTF2025「Subgroup-Scribe」：32-bit 分组、四重旋转/四腔迭代、双输入差分相关 ⇒ 差分/DPA；启动即停，未解 |
+| run-0053 | 4,829 events + `shared/` | `ctfplus-run0053/`：DIGEST + 1 卡；案例 `unictf-jit-jmp-chain` | 已入 | UNICTF2025「什么？我不是汇编高手吗？」：mmap 自写代码 + 每 5 字节强制 E9，4 字节窗口拼 `0x4011f6`；在线解出 |
 
 **删除前的结论**：CTF 知识已全部落盘。会随 graph 删除而消失的只有 0051 的
 题面原文（无解法、无新技法）；0047/0049 已按完整利用链入库。run-0025 按用户决定跳过。
 `shared/` 工作目录此前已清理，本次删除的是 observation/graph 本身。
+
+删除后新增的 run-0053 已按同一口径入库（DIGEST + 1 卡 + 项目案例），见上表最后一行。
 
 ## 2. 桌面端会话核对（2026-12-13 复核，10 个）
 
@@ -65,6 +68,7 @@
 - ctf-kb 记账：`KNOWLEDGE_INDEX.txt` / `INDEX.md` / `AGENTS.md` / `_commits.tsv` 全部更新。
 - run-0047：补做完整 DIGEST + 2 卡 + 项目案例（ez_SSRF，软 404 源码备份 + SoapClient CRLF）。
 - run-0049：补做 DIGEST + 1 卡 + 项目案例（JWT 弱密钥 + 四文件拼口令 + 缓存竞态；flag 来自官方题解，实例未复核）。
+- run-0053：DIGEST + 1 卡 + 项目案例 + PWN 方法笔记补 JIT 分支（mmap 自写代码 + 每 5 字节强制 E9；在线解出）。
 
 ## 变更记录
 
@@ -74,3 +78,4 @@
 | 2026-12-13 | 删除前终审：补 run-0015/0027/0035/0051，run-0025 标跳过，桌面会话复核到 10 个 | 用户「最后确认是否都已消化，即将清除历史会话」 |
 | 2026-12-13 | run-0047 从记录级升级为完整消化：DIGEST + 2 卡 + 项目案例 | 用户「下一批是继续消化 run-0047」 |
 | 2026-12-13 | run-0049 补做 DIGEST + 1 卡 + 项目案例（WP 来源，实例未复核） | 用户「run-0049 加入消化」 |
+| 2026-12-13 | run-0053 补做 DIGEST + 1 卡 + 项目案例，PWN 方法笔记补 JIT/自写代码分支 | 用户「run-0053 加入消化」 |

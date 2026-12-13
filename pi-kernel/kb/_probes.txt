@@ -21,6 +21,8 @@ JWT 弱密钥 admin 上传 四文件 缓存竞态
 栈迁移 leave ret
 seccomp ORW
 栈溢出 canary 泄露
+JIT mmap 自写代码 每5字节 E9 跳转链
+4 字节代码窗口 拼地址 jmp rax getshell
 
 # Reverse
 PyInstaller CArchive 脱壳
