@@ -48,6 +48,8 @@ pcap 冰蝎 蚁剑 解码
 USB 键盘流量 五笔
 蓝牙 OBEX 拼接
 多题 writeup HTML 实体 flag 小节归属 OCR
+OSINT 图片定位 城市 区 街道 天桥 机位
+SIXEL 图形流 txt 渲染
 
 # Crypto
 RSA dp 泄漏 分解 n
@@ -65,3 +67,5 @@ challenge 网关 pprof health metrics 实例丢失
 平台 isCorrect 假阳性 已解题 任意串
 容器槽 3 共享 getContainerInfo GET
 ctfplus IPv6 证书过期 -k
+ctfplus 导入题 静态答案 重生成 writeup 被拒
+单 flag 契约 expected_flags=1 批量停止

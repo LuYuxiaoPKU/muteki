@@ -1,7 +1,7 @@
 ---
 title: ctfplus / ctf2 平台取题与提交流程：从 token 到 isCorrect
 category: method/platform
-source_runs: run-0033, run-0043, run-0059
+source_runs: run-0033, run-0043, run-0059, run-0061
 date: 2026-12-13
 tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
 ---
@@ -51,6 +51,19 @@ tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
 - `GET /api/problem/getContainerInfo` 必须 **GET 且无 body**；POST 返回 404。地址在 `containerInfos[0].addresses[0]`；起容器首包可能 502，等几秒重试；解出后平台自动回收（`challenge/stop` 回 400 `container not found`）。
 - `POST /api/challenge/submit` 看 body 的 `isCorrect/submited/score/pendingReview`，不是 HTTP 200；动态题容器过期时返回 HTTP 200 `{code:404,msg:"请先开启容器或容器已过期"}`，这不是 flag 错。
 - **`isCorrect=true` 有假阳性**：对已解静态题提交任意串也会 true；要定性「平台是否校验静态题」，必须在**未解**免费静态题上做对照（卡片 `r511`）。
+
+### 批量目标与单 flag 契约
+
+- run 的完成条件只看 `run.preparing` 里的 `task_contract`：`completion.kind=flag`、`expected_flags=1`、`multi_flag=false`。**第一个 accepted flag 就会让整个 swarm `solved=true` 结束**，哪怕 description 写的是「做到整个题库无题可做」。
+- 操作员的 live hint（如「目标flag总计50个」）只广播 guidance，不修改 `expected_flags`；要跑 50 个 flag，创建 run 时就得用 `multi_flag=true` + `expected_flags=50`（或等价的批量完成条件），或者按题拆成多个单 flag run。
+- 暂停/恢复不改变契约；token 过期会把第一个 accepted flag 推迟到 resume 之后，让人误以为「一恢复就停」。启动前续 token，暂停后恢复先续 token（卡片 `r518`）。
+
+### 导入题的静态答案会重生成
+
+- ctfplus 把第三方赛事题重新收录为「无环境静态题」时，**会自行下发附件/数据并生成自有静态答案**，不采用原赛事 flag。题面与 `flag_format` 与原赛事一致，但公开 writeup 的字面 flag 会被拒（run-0061 实测两道网鼎杯 2024 青龙组题）。
+- `getProblemDetailInfo` 对未解题的 `staticProblem.answer` / `choiceProblem.answer` / `fillBlankProblem.answer` / `subjectiveProblem.referenceAnswer` / `dynamicProblem.answer` 全部为空；「批量直取答案」不成立。
+- 唯一可批量拉的线索是 `problemBase.hints` 与讨论区：`POST /api/post/getPostList {"problemId":...}` → `getPostDetail {"id":postId}`；`postType=2` 是题解。返回体是 `{code,msg,data:{postList:[...]}}`，`postList` 在 `data` 内层。
+- 775 道 diff0 静态题里 54 个 flag 形 token 全是占位/示例（`flag{testflag}`、`flag{fake}`、格式模板），正则扫描没有可提交值；P365 的官方四文件拼口令规则在本平台也不复现（`/flag?pass=1111` 恒 400）。见 `r516`。
 
 ### 实例丢失与 challenge 网关
 

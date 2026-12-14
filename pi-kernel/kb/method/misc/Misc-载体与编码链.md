@@ -1,7 +1,7 @@
 ---
 title: Misc 主线：先认载体，再找结构异常，最后才解码
 category: method/misc
-source_runs: run-0007, run-0009, run-0041, run-0043, run-0045
+source_runs: run-0007, run-0009, run-0041, run-0043, run-0045, run-0061
 date: 2026-12-13
 tags: [misc, 图片, PNG, 音频, 压缩包, pcap, 编码链, LSB, 盲水印, 取证, OCR]
 ---
@@ -26,6 +26,7 @@ tags: [misc, 图片, PNG, 音频, 压缩包, pcap, 编码链, LSB, 盲水印, �
    - PNG：IDAT 解压长度超过 `h*(w*bpp+1)` 时，先按 `t009` 反算真实高度；尾部出现第二个 `78 9c` 就是独立 zlib 流（`r103-png-appended-zlib-pyc`）；只信第一个能完整解压的流（`t040`）。
    - zip：伪加密改回加密位；已知明文要喂 **deflate 压缩字节**（`c004-zipcrypto-deflate-known-plaintext`）；CRC 小空间可爆破（`t032-zip-crc-brute`）。
    - 音频：先看频谱图与 DTMF，再试 ASR/模式解码（`r406-audio-asr-and-vision-modes`）。
+   - 伪文本：`.txt` 开头是 `1b 50 71`（`ESC P q`）且密布 `#N;2;R;G;B` 颜色定义 → DEC SIXEL 图形流，用 `img2sixel -o out.png flag.txt` 渲染；不是 base64/凯撒（`r517`）。
 3. **提层**：`zsteg`（先 `-a` 全扫再针对性 `-E 'b8,r,lsb,xy'`）、`steghide`（口令常在同题别的文件里）、盲水印（先确认库模型，`t042-blind-watermark-fft`）。
 4. **解码链**：每解一层都 `file`/`head -c` 看一次；遇到"解出来是乱码"先怀疑编码顺序或密钥，而不是继续套。
 5. **取 flag**：核对前缀/大小写/包裹方式；图片里的文字用 OCR 只当候选，必须用平台回执或结构校验确认。
