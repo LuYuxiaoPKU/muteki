@@ -1,7 +1,7 @@
 ---
 title: ctfplus / ctf2 平台取题与提交流程：从 token 到 isCorrect
 category: method/platform
-source_runs: run-0033, run-0043
+source_runs: run-0033, run-0043, run-0059
 date: 2026-12-13
 tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
 ---
@@ -37,6 +37,14 @@ tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
 
 - CTF2 练习场：逐场 `user_get_practice_id_challenges --param id=<GID> --param unsolved_only=true --param difficulty=Easy --param limit=100 --param page=N`，汇总去重后筛 `has_attachments=true` 且 `has_container=false`；run-0041 实测 1899 道未解 Easy 里静态附件题 300 道。
 - 学习端：`searchPublicProblem` 的 `isSolved=0` 并不可靠（见平台卡片 `r402`），真未解用 `getSolveRecord` / `getUserProgressByTag` 现拉；默认 `order=3`（最多完成）适合优先做经典题（卡片 `r102-static-easy-pool`）。
+
+### 实例丢失与 challenge 网关
+
+- 题面写「该题目镜像已丢失」或直连 80/443/5000 全超时时，先区分「本地断网」和「实例没了」：同机访问 example.com / 1.1.1.1 正常即可排除前者。
+- `challenge.ctfplus.cn` 是泛解析：任意 `<port>-<uuid>` 都指向同一 IP，DNS 成功不代表实例存在。
+- 实例不在时，网关可能回 `challenge-gateway / upstream-check` 的 502 模板，或对目标 UUID 的多个端口前缀回 404 route-check。
+- 同一 host 的 `/health`（JSON status/uptime）、`/metrics`（Prometheus `proxy_uptime_seconds`）、`/debug/pprof/`、`/debug/pprof/cmdline`、`/debug/pprof/goroutine?debug=2` 仍可能 200；它们泄露的是 Go 反向代理自身（run-0059 见 `mairo-proxy` + Redis + fsnotify/lumberjack），不是题目实例，拿不到 flag。
+- 结论按「实例丢失」处理：回到公开 WP/平台题解并标注 provenance；不要把网关 200 当恢复，也不要在 502 模板里找隐藏交互（卡片 `r507-challenge-gateway-pprof`）。
 
 ## 常见岔路与误判
 

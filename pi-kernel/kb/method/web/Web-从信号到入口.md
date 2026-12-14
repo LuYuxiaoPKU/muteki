@@ -1,7 +1,7 @@
 ---
 title: Web 题主线：从页面信号到第一个可控入口
 category: method/web
-source_runs: run-0007, run-0033, run-0041, run-0043, run-0045
+source_runs: run-0007, run-0033, run-0041, run-0043, run-0045, run-0059
 date: 2026-12-13
 tags: [web, 源码泄露, 文件读取, 反序列化, 模板注入, SQL注入, SSRF, XSS, 上传, JWT, 取旗]
 ---
@@ -11,6 +11,7 @@ tags: [web, 源码泄露, 文件读取, 反序列化, 模板注入, SQL注入, S
 - 题目给的是 URL（`http://<host>:<port>/`）或需要先 `start` 容器才给地址；
 - 页面是登录框、上传框、搜索框、`?file=` / `?url=` / `?page=` 这类参数；
 - 有源码包（PHP/Python/Node/Java），或页面 `highlight_file` / 报错栈直接给文件路径；
+- 上传 PDF/文档并回显「提取文本」，功能列表出现 XFA/动态表单/元数据——先想 XFA XXE（`r505`）；
 - Cookie 里有 JWT、session、签名串；响应头有反向代理、框架版本。
 
 ## 30 秒判断
@@ -34,6 +35,7 @@ tags: [web, 源码泄露, 文件读取, 反序列化, 模板注入, SQL注入, S
 - 白名单只查扩展名时，双扩展名（`a.jpg.php`、`a.php.jpg`）取决于 Apache/PHP 的 handler 顺序，不是看文件名长度；先传一个探针看响应。
 - 上传目录允许写 `.htaccess` 时，`AddType application/x-httpd-php .jpg` 或 `SetHandler` 能把图片当 PHP 执行（`t070-lfi-filter-chain`）。
 - 能写文件但不能直接访问时，用 `zip://`/`phar://` 包含刚上传的包（`c011-php-deser-bypass`、`t003-phar-deser`）。
+- 上传的是 PDF/Office 且后端会解析/提取文本：先看解析器和 XFA/XXE 面；PDF 的 XFA 在 `/AcroForm` 的 `/XFA` 流里，放外部实体可读 `/flag`（`r505`，Apache Tika CVE-2025-66516）。
 
 ### 云与环境支线：元数据是入口，凭证是跳板
 
@@ -84,5 +86,6 @@ ctf2 call user_get_practice_id_challenges_challengeid --param id=<GID> --param c
 - 注入与绕过：`t005-sql-tamper-bypass`、`c014-bash-func-env-injection`、`c015-curl-writeout-file-read`。
 - 原型链 / SSTI / JWT：`c013-flask-proto-config`、`c003-ssti-four-state`、`c002-jwt-three-state`。
 - SSRF / XSS：`c012-ssrf-loopback-notation`、`t006-ssrf-gopher-redis`、`t065-web-xss-csp-bypass`。
-- 文件与 XXE：`t070-lfi-filter-chain`、`c016-no-param-rce`、`c017-svg-xxe-render-ocr`。
+- 文件与 XXE：`t070-lfi-filter-chain`、`c016-no-param-rce`、`c017-svg-xxe-render-ocr`、`r505-pdf-xfa-xxe-tika`。
+- 实例丢失/网关侦察：`r507-challenge-gateway-pprof`。
 - 平台语义：`r101-two-ledgers-ctf2-ctfplus`、`r401-ctf2-submit-receipts`、`r303-platform-rejects-correct-answer`。
