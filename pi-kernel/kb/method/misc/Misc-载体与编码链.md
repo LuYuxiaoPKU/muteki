@@ -10,6 +10,7 @@ tags: [misc, 图片, PNG, 音频, 压缩包, pcap, 编码链, LSB, 盲水印, �
 
 - 附件是图片（PNG/JPG/BMP/GIF）、音频（WAV/MP3）、压缩包、文档（docx/xls）、Minecraft 存档、磁盘镜像；
 - 题干出现"签到""多层""套娃""听""看""流量""取证"；
+- 图片/视频被规则方块打码（马赛克）→ 先走 [[method/misc/Misc-马赛克与像素化还原]]，不要按隐写/编码链硬解；
 - `file` 与扩展名不一致，或图片能用但某些工具报错。
 
 ## 30 秒判断
@@ -43,6 +44,7 @@ tags: [misc, 图片, PNG, 音频, 压缩包, pcap, 编码链, LSB, 盲水印, �
 - **盲水印无限穷举**：8-bit 调色板图先做量化实验——256 色量化会把 blind_watermark 打到噪声，扫再久也没用（`r104-blind-watermark-quantization-kill`）。
 - **zip 已知明文喂解压后的内容**：bkcrack 要的是压缩字节，报 `ciphertext is smaller than plaintext` 就是喂错了。
 - **OCR 当结论**：P7472 同类截图 OCR 的 4 个变体全 false；OCR 只提供候选，平台校验才算数。
+- **马赛克当模糊/编码**：像素化是块均值，可用字体模板/多帧反推；高斯模糊是另一条线；纯色涂黑无信息（见 [[method/misc/Misc-马赛克与像素化还原]]）。
 - **只按扩展名选工具**：`.jpg` 可能是 zip，`.png` 可能带 PE overlay；`file` 永远先跑。
 - **忽略题目来源**：签到题常在题面/公众号/讨论区直接给片段，先读题面再动手。
 

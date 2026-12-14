@@ -50,6 +50,9 @@ USB 键盘流量 五笔
 多题 writeup HTML 实体 flag 小节归属 OCR
 OSINT 图片定位 城市 区 街道 天桥 机位
 SIXEL 图形流 txt 渲染
+马赛克 像素化 还原 Depix 搜索图 字体
+视频 马赛克 移动窗口 多帧 累积
+像素化 QR 二维码 zbarimg 解码
 
 # Crypto
 RSA dp 泄漏 分解 n
