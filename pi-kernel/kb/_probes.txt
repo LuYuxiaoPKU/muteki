@@ -19,6 +19,9 @@ PDF XFA XXE file:///flag Apache Tika
 PHP7 松散比较 0e md5 数组 null
 CSS 属性选择器 隐藏域 外带 7 个属性
 ping 换行注入 SSRF 重定向绕过
+前端 disabled 属性 服务端 不校验 /api/files 直取
+robots.txt Disallow 备份文件 凭据
+Java 反序列化 resolveClass 黑名单 数组描述符 resolveProxyClass
 
 # PWN
 堆题 tcache 投毒
@@ -53,6 +56,8 @@ SIXEL 图形流 txt 渲染
 马赛克 像素化 还原 Depix 搜索图 字体
 视频 马赛克 移动窗口 多帧 累积
 像素化 QR 二维码 zbarimg 解码
+APNG fcTL 时间戳 LSB 隐写 第24帧 zip
+Firefox Marionette legacy 长度前缀 logins.json 重登 token
 
 # Crypto
 RSA dp 泄漏 分解 n
@@ -60,6 +65,7 @@ RSA dp 泄漏 分解 n
 LCG 格攻击
 n=p²q hint gcd
 Paillier 短周期 LLL
+AES-ECB encrypt plaintext FLAG 字节恢复 oracle 前缀
 
 # 平台
 平台回执 accepted earned_points
@@ -72,3 +78,7 @@ challenge 网关 pprof health metrics 实例丢失
 ctfplus IPv6 证书过期 -k
 ctfplus 导入题 静态答案 重生成 writeup 被拒
 单 flag 契约 expected_flags=1 批量停止
+ctfplus 提交 answer 字段 19位内部id 严格匹配 已解题短路
+ctfplus 讨论区 getPostList getPostDetail preview fileBlock
+blackboard submit-flag 本地账本 captured 全局共享 精确去重
+multi_flag expected_flags=1 开放式收集 flags_incomplete coordinator no verified flag

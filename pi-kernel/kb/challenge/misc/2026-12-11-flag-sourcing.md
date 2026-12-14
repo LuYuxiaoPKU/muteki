@@ -20,7 +20,7 @@ POST /api/post/getPostList {"postType":2,"pageNum":1,"pageSize":50}   # 2=题解
 
 - 返回里带 `problemId` / `problemName`，能和题库直接对齐；正文常含完整 payload 与 flag。
 - 实测：一篇帖子里直接给出某题的全部 4 个 flag（多 flag 题）；另有一次从帖子拿到 3 个 flag，`challenge/submit` 全部 `isCorrect=true`。
-- 帖子里的解法对**动态容器题**同样有效（容器源码与写题解时一致的前提）。
+- 帖子里的解法对**动态容器题**同样有效（容器源码与写题解时一致的前提）；但动态题的旧实例 flag 跨实例无效（run-0063 实测 755 道动态题），必须在新实例上重做。
 
 ### 二、官方仓库：先按内容哈希对齐，再谈标题
 
@@ -43,14 +43,14 @@ POST /api/post/getPostList {"postType":2,"pageNum":1,"pageSize":50}   # 2=题解
 sha256sum shared/probXXX/attachment.zip
 find /path/to/official-repo -type f -exec sha256sum {} + | grep <hash>
 
-# 单题校验（提交后看 isCorrect，不要看 HTTP 200）
+# 单题校验（提交后看 isCorrect，不要看 HTTP 200；字段是 answer，problemId 用内部 19 位 id）
 curl -s -X POST https://www.ctfplus.cn/api/challenge/submit -H "Authorization: $TOKEN" \
-  -H 'content-type: application/json' -d '{"problemId":<id>,"flag":"<flag>"}'
+  -H 'content-type: application/json' -d '{"problemId":"<19位内部id>","answer":"<flag>"}'
 ```
 
 ## 踩坑 / 失败路径
 
 - **按题目名对仓库**：同名副本附件不同，配错率极高；哈希对齐才是判据。
-- **已解题重复提交来"校准宽松度"**：平台对已解题短路返回正确，无法据此判断新 flag 的语义。
+- **已解题重复提交来"校准宽松度"**：平台对已解题短路返回正确（`isCorrect:true, submited:false, score:100`），无法据此判断新 flag 的语义；只有首解前的 `false→true` 才证明候选有效。
 - **把公开仓的 flag 直接批量投**：被拒的多半是"答案本来就不同"，而不是格式问题；逐字节重提也一样被拒。
 - **收到帖子就直接当成答案**：帖子里也有作者自己的占位文本，最终以 `challenge/submit` 的 `isCorrect` 为准。

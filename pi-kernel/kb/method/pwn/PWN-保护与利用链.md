@@ -29,7 +29,7 @@ tags: [pwn, checksec, ret2libc, rop, fsop, orw, seccomp, canary, one_gadget, 容
 2. **选原语**：
    - 栈溢出 + 无 canary：ret2text / ret2libc / ret2csu；
    - 有 canary：先泄露（`puts` 未初始化栈、格式串、`__stack_chk_fail` 前覆盖），或爆破（fork 服务）；
-   - 格式串：任意读写，先泄 libc 再改 `__free_hook`/`_IO_2_1_stdout_`；
+   - 格式化字符串 / 格式串：任意读写，常考「格式化字符串 改 GOT」，先泄 libc 再改 `__free_hook`/`_IO_2_1_stdout_`；
    - 堆：先判版本再选 tcache/fastbin/unsorted/house-of-*（`t081-heap-attack-matrix`）；
    - seccomp：ORW（`t013-orw-seccomp`），注意 32 位 `int 0x80` 与 x64 的 `syscall` 编号不同；
    - 无 free / 无可控 FILE：FSOP 或栈迁移（`t103-fsop-io-file`、`t091-stack-pivot-leave-ret`）；

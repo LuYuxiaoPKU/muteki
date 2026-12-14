@@ -41,12 +41,13 @@ run-0061 的线索链是「识图到某市某商圈 → 某行政区 → bilibil
 ### 4. 按题面粒度拼 flag 并提交
 
 中文地名直接放进括号，不加空格/标点；前缀按题面（这里是 `flag{...}`）。提交走
-`POST /api/challenge/submit {"problemId":...,"flag":"..."}`，以 `isCorrect` 为准。
+`POST /api/challenge/submit {"problemId":"<19位内部id>","answer":"..."}`，以 `isCorrect` 为准
+（字段是 `answer`，不是 `flag`；problemId 是内部 19 位数字 id 的字符串）。
 
 ```bash
 curl -s -X POST https://www.ctfplus.cn/api/challenge/submit \
   -H "Authorization: $TOKEN" -H 'content-type: application/json' \
-  -d '{"problemId":<P5931>,"flag":"flag{城市+区+街+具体位置}"}'
+  -d '{"problemId":"<19位内部id>","answer":"flag{城市+区+街+具体位置}"}'
 ```
 
 `isCorrect=True score=100` 之后，**本次 run 立刻按单 flag 契约结束**——见
@@ -58,7 +59,7 @@ curl -s -X POST https://www.ctfplus.cn/api/challenge/submit \
 # 平台讨论区题解：postType=2，postList 在 data 内层
 curl -s -X POST https://www.ctfplus.cn/api/post/getPostList \
   -H "Authorization: $TOKEN" -H 'content-type: application/json' \
-  -d '{"problemId":<id>}'
+  -d '{"problemId":"<19位内部id>","page":{"page":1,"size":20}}'
 curl -s -X POST https://www.ctfplus.cn/api/post/getPostDetail \
   -H "Authorization: $TOKEN" -H 'content-type: application/json' \
   -d '{"id":<postId>}'
@@ -71,7 +72,7 @@ import json, urllib.request
 flag = "flag{城市+区+街+具体位置}"
 req = urllib.request.Request(
     "https://www.ctfplus.cn/api/challenge/submit",
-    data=json.dumps({"problemId": 5931, "flag": flag}).encode(),
+    data=json.dumps({"problemId": "<19位内部id>", "answer": flag}).encode(),
     headers={"Authorization": __import__("os").environ["TOKEN"],
              "content-type": "application/json"})
 print(urllib.request.urlopen(req, timeout=15).read().decode())
