@@ -37,8 +37,8 @@
    签字必须写清为什么 pass。
 4. 记账（四件套，缺一不可）：
    - `KNOWLEDGE_INDEX.txt`：**追加**新增的文本路径（不重排原有行；`_` 开头与二进制不进）；
-   - `INDEX.md`：更新第 3 行变更句、第 4/5 行总数、第 6 行体积、目录表的 `misc` 行、
-     `misc/` 小节清单，以及合计脚注；
+   - `INDEX.md`：更新第 3 行变更句、第 4 行索引路径总数、第 5 行物理文件数、第 6 行体量、
+     目录表的 `misc` 行、`misc/` 小节清单，以及合计脚注；
    - `AGENTS.md`：本地语料列表与对应章节的一句话说明；
    - `_commits.tsv`：`misc/<dir>\tlocal:<来源>\t<日期>`，前面加一行 `#` 注释。
 5. 重建索引：`cd ~/muteki-pi && sh pi-kernel/rag/install.sh`（只重建有变化的语料）。
@@ -114,22 +114,25 @@
    一旦出现新的 MISS 或 platform 变更，重新进入六步闭环。
 7. **元规则**：手册里的命令必须可复制执行；不能执行的写成「判断项」并说明判据。
 
-## 4. 当前状态（2026-12-13）
+## 4. 当前状态（2026-12-14）
 
-- 已完成：run-0041/0043/0045 的 DIGEST 与 33 张卡；31 篇历史 writeup 脱敏导入
-  `challenge/`；方法层补 `web`/`reverse`/`pwn`/`misc` 四篇；ctf-kb 记账与两次扫描签字；
-  两库索引重建；探针 36/36。
+- 已完成：run-0041/0043/0045 的 DIGEST 与 33 张卡，以及 run-0047/0049/0053/0055/0059/0061
+  的 DIGEST 与卡片；31 篇历史 writeup 脱敏导入 `challenge/`；方法层覆盖
+  `web`/`reverse`/`pwn`/`misc`/`crypto` 与 `platform` 平台笔记（含
+  `Misc-马赛克与像素化还原.md`）；ctf-kb 记账与扫描签字；两库索引重建；探针 58/58。
 - 已知缺口（按优先级）：
-  1. **Worker 镜像未重建**：容器里的 Worker 仍用旧索引，新笔记只在宿主可见（`pi-build.sh`）。
-  2. run-0023 / run-0025 / run-0047 没有 ctf-kb DIGEST；其中 0023（太空声音）与
-     0025（打码图）已有 project-kb 案例，0047 只有 3 条 observation，可只在 ctf-kb
-     `INDEX.md` 记一句「不足以成 DIGEST」。
+  1. **Worker 镜像未重建**：容器里的 Worker 仍用旧索引，新笔记只在宿主可见；重建用
+     `docker/worker/build.sh muteki-worker`（会重新打包 pi 与 KB 索引）。
+  2. run-0025 按用户决定**跳过**（打码图，未解出）：既没有 ctf-kb DIGEST，也没有
+     project-kb 案例。run-0023 只有 project-kb 案例 `space-sound` 与 ctf-kb 的
+     `wxjxxw-2026/` 平台篇，没有独立 ctf-kb DIGEST。run-0047 已补 ctf-kb DIGEST + 2 卡
+     与项目案例 `ez-ssrf`。
   3. run-0007 有 5 条技法明确不成卡（H5 套娃/伪加密 zip、H12 Excel 取证、J4 平坦化、
      J5 pyc 游戏、J6 VBS 驱动），要等新 run 的证据。
   4. 方法层 crypto 只有 RSA 与对称/PRNG 两篇；格、ECC、签名类还没有方法笔记。
   5. ctf-kb 卡片 id 在 project-kb 中是文本引用，跨库检索命中后要回 ctf-kb 查正文。
-- 探针集：`pi-kernel/kb/_probes.txt`（36 条，覆盖 6 个域 + 平台）。新增方法笔记时同步加探针；
-  探针 MISS 是下一轮闭环的输入。
+- 探针集：`pi-kernel/kb/_probes.txt`（58 条，覆盖 Web/PWN/Reverse/Misc/Crypto 与平台）。
+  新增方法笔记时同步加探针；探针 MISS 是下一轮闭环的输入。
 - 入库待办：`pi-kernel/kb/_BACKLOG.md` 是活的队列（run 覆盖表、桌面会话核对、P0–P3）。
   每轮闭环开始前先看它，完成后把条目移到「已完成」并写证据链接。
 
@@ -140,3 +143,4 @@
 | v1.0 | 2026-12-13 | 首版：两套入库路径、六步闭环、手册自迭代规则、当前缺口 | run-0041/0043/0045 入库 + 31 篇 writeup 导入完成，需要把流程固定下来 |
 | v1.1 | 2026-12-13 | 探针首测 24/30 → 补方法层六处（云元数据、上传 handler、流量专用解码、USB HID、蓝牙 OBEX、半收敛子）→ 30/30；扩到 36 条后 34/36 → 再补平台笔记两节（两套账本、静态池清点）→ 36/36 | 首测 6 条 MISS，扩测又出 2 条；全部是方法层缺章节，不是检索门禁问题 |
 | v1.2 | 2026-12-13 | 新增 `_BACKLOG.md` 作为活队列（run 覆盖表与桌面会话核对），本手册 §4 指向它 | 用户要求核查「已完成但未入库的会话」；核查出 run-0025 未入、0023 部分、0047/0049 记录级 |
+| v1.3 | 2026-12-14 | 校正 §4 旧账：run-0025 按用户决定跳过（不存在 project-kb 打码图案例）；run-0023 仅有 `space-sound` 案例与平台篇；run-0047 已补 DIGEST；已完成补到 run-0061 与马赛克方法笔记；探针 36→58；§1.1 明确 INDEX.md 第 4 行索引路径总数与第 5 行物理文件数；Worker 镜像重建命令改为 `docker/worker/build.sh` | 马赛克 KB 会话发现手册仍写旧状态；用户「把 _OPERATIONS.md 的旧账修了」 |

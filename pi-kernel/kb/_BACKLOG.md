@@ -60,14 +60,15 @@
   ECC、签名（DSA/ECDSA nonce）还没有方法笔记。至少要三篇，写之前把探针补进 `_probes.txt`。
 - **P2｜ctf-kb 卡片与 project-kb 的交叉引用**：现在方法笔记里的 `r103`、`t001` 是文本引用；
   可以在 ctf-kb 的卡里反向写「本仓库方法层见 …」，两边检索都能落地。
-- **P3｜Worker 镜像重建**：容器里的 Worker 仍用旧索引，新笔记只在宿主可见；重建命令见
-  `pi-kernel/scripts/pi-build.sh`。
+- **P3｜Worker 镜像重建**：容器里的 Worker 仍用旧索引，新笔记只在宿主可见；重建用
+  `docker/worker/build.sh muteki-worker`（会重新打包 pi 与 KB 索引）。
 
 ## 4. 已完成（累计）
 
 - run-0041 / run-0043 / run-0045：DIGEST + 33 张卡，扫描均 `clean` 并签字。
 - 31 篇历史 writeup：脱敏导入 `challenge/`（含置换态/base64 态 flag 的清除）。
-- 方法层四篇（web/reverse/pwn/misc）+ 平台笔记补两节；探针 36/36。
+- 方法层四篇（web/reverse/pwn/misc）+ 平台笔记补两节（后续 run 与 2026-12-14 马赛克笔记继续扩充；当前探针 58/58）。
+- 2026-12-14：马赛克/像素化还原方法笔记（Depix、Unredacter、DepixHMM、UnPixel、QR、多帧）；探针 55→58。
 - ctf-kb 记账：`KNOWLEDGE_INDEX.txt` / `INDEX.md` / `AGENTS.md` / `_commits.tsv` 全部更新。
 - run-0047：补做完整 DIGEST + 2 卡 + 项目案例（ez_SSRF，软 404 源码备份 + SoapClient CRLF）。
 - run-0049：补做 DIGEST + 1 卡 + 项目案例（JWT 弱密钥 + 四文件拼口令 + 缓存竞态；flag 来自官方题解，实例未复核）。
@@ -88,3 +89,4 @@
 | 2026-12-14 | run-0059 补做 DIGEST + 3 卡 + 项目案例（实例丢失、WP 来源）；writeup 方法笔记补多题 WP 归属，web 方法笔记补 XFA | 用户「run-0059 消化」 |
 | 2026-12-14 | run-0055 补做 DIGEST + 7 卡；平台方法笔记补学习端接入/容器槽位/提交语义，web 方法笔记补 PHP 源码/类型与 Java 支线 | 用户「run-0055 消化」 |
 | 2026-12-14 | run-0061 补做 DIGEST + 4 卡 + 项目案例；平台方法笔记补单 flag 契约与导入题答案重生成，载体笔记补 SIXEL | 用户「run-0061 消化，并且判断为什么只做了1题就停止了」 |
+| 2026-12-14 | 马赛克/像素化还原方法笔记 + 3 条探针；校正 `_OPERATIONS.md` 旧账（run-0025 跳过、run-0047 已入、探针 58） | 用户「扩展知识库关于马赛克逆向去码工具的知识」「把 _OPERATIONS.md 的旧账修了」 |
