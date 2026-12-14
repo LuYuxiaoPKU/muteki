@@ -38,6 +38,20 @@ tags: [ctfplus, ctf2, 平台接口, 取题, 提交, mario-token, 动态容器]
 - CTF2 练习场：逐场 `user_get_practice_id_challenges --param id=<GID> --param unsolved_only=true --param difficulty=Easy --param limit=100 --param page=N`，汇总去重后筛 `has_attachments=true` 且 `has_container=false`；run-0041 实测 1899 道未解 Easy 里静态附件题 300 道。
 - 学习端：`searchPublicProblem` 的 `isSolved=0` 并不可靠（见平台卡片 `r402`），真未解用 `getSolveRecord` / `getUserProgressByTag` 现拉；默认 `order=3`（最多完成）适合优先做经典题（卡片 `r102-static-easy-pool`）。
 
+### 学习端接入：IPv4 黑洞、IPv6 与过期证书
+
+- `www.ctfplus.cn` 的 A 记录指向七牛 CDN，本机 IPv4 到该网段 80/443 全超时；同机访问 example.com/1.1.1.1 正常，排除本地断网。
+- `ctfplus.cn`（apex）有 IPv6（run-0055 实测 `2408:8742:31fc:200::112` / `::113`），用 `curl -6 -k --resolve www.ctfplus.cn:443:[<V6>]` 取页面；TLS 证书已过期，必须 `-k`（不是中间人）。
+- token 在 Firefox `storage/default/https+++www.ctfplus.cn/ls/data.sqlite` 的 `data` 表，key=`mario-token`，值是 snappy 压缩 JWT；`get_token.py` 幂等解出。请求头裸放 `Authorization: <jwt>`（没有 Bearer），24h 过期且不自动续期，到期用浏览器重登。
+- SPA 主 bundle 在 `/assets/index-*.js`；axios `baseURL=/api`，路径用 base64 查表混淆，不能直接 base64 解码（卡片 `r512`）。
+
+### 容器槽位与提交语义
+
+- 容器并发 **3**，同一账号下所有 worker 共享；`challenge/start` 满槽 403 `upper limit`，`stop` 一个陈旧实例后槽位立即回落（卡片 `r513-ctfplus-container-slots`）。
+- `GET /api/problem/getContainerInfo` 必须 **GET 且无 body**；POST 返回 404。地址在 `containerInfos[0].addresses[0]`；起容器首包可能 502，等几秒重试；解出后平台自动回收（`challenge/stop` 回 400 `container not found`）。
+- `POST /api/challenge/submit` 看 body 的 `isCorrect/submited/score/pendingReview`，不是 HTTP 200；动态题容器过期时返回 HTTP 200 `{code:404,msg:"请先开启容器或容器已过期"}`，这不是 flag 错。
+- **`isCorrect=true` 有假阳性**：对已解静态题提交任意串也会 true；要定性「平台是否校验静态题」，必须在**未解**免费静态题上做对照（卡片 `r511`）。
+
 ### 实例丢失与 challenge 网关
 
 - 题面写「该题目镜像已丢失」或直连 80/443/5000 全超时时，先区分「本地断网」和「实例没了」：同机访问 example.com / 1.1.1.1 正常即可排除前者。

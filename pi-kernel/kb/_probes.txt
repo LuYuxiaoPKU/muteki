@@ -15,6 +15,10 @@ SoapClient user_agent CRLF 请求走私 localhost eval
 软 404 源码备份 www.zip 响应体积
 JWT 弱密钥 admin 上传 四文件 缓存竞态
 PDF XFA XXE file:///flag Apache Tika
+?source=1 源码泄露 extract 变量覆盖
+PHP7 松散比较 0e md5 数组 null
+CSS 属性选择器 隐藏域 外带 7 个属性
+ping 换行注入 SSRF 重定向绕过
 
 # PWN
 堆题 tcache 投毒
@@ -58,3 +62,6 @@ Paillier 短周期 LLL
 两套账本 凭证 不互通
 静态 Easy 池 清点
 challenge 网关 pprof health metrics 实例丢失
+平台 isCorrect 假阳性 已解题 任意串
+容器槽 3 共享 getContainerInfo GET
+ctfplus IPv6 证书过期 -k

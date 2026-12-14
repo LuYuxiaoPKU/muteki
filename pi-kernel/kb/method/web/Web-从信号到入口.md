@@ -1,7 +1,7 @@
 ---
 title: Web 题主线：从页面信号到第一个可控入口
 category: method/web
-source_runs: run-0007, run-0033, run-0041, run-0043, run-0045, run-0059
+source_runs: run-0007, run-0033, run-0041, run-0043, run-0045, run-0055, run-0059
 date: 2026-12-13
 tags: [web, 源码泄露, 文件读取, 反序列化, 模板注入, SQL注入, SSRF, XSS, 上传, JWT, 取旗]
 ---
@@ -36,6 +36,13 @@ tags: [web, 源码泄露, 文件读取, 反序列化, 模板注入, SQL注入, S
 - 上传目录允许写 `.htaccess` 时，`AddType application/x-httpd-php .jpg` 或 `SetHandler` 能把图片当 PHP 执行（`t070-lfi-filter-chain`）。
 - 能写文件但不能直接访问时，用 `zip://`/`phar://` 包含刚上传的包（`c011-php-deser-bypass`、`t003-phar-deser`）。
 - 上传的是 PDF/Office 且后端会解析/提取文本：先看解析器和 XFA/XXE 面；PDF 的 XFA 在 `/AcroForm` 的 `/XFA` 流里，放外部实体可读 `/flag`（`r505`，Apache Tika CVE-2025-66516）。
+
+### PHP 源码与类型支线：先看 extract/松散比较
+
+- `?source=1` / `?source=source` 常直接 `highlight_file(__FILE__)`；拿到源码先搜 `extract($_POST, EXTR_OVERWRITE)`、`import_request_variables`、`parse_str` 无第二参数、`$$key`，这些都能改写局部变量（run-0055 P9189：`role=admin` 直接读 `CTF_FLAG_FILE`，卡片 `r508`）。
+- PHP7 的三关连招：非数字串 `==0`（`a=abc`）、0e 幻数 md5 对（`240610708`/`QNKCDZO`）、数组 `md5===null`（`d[]=1&e[]=2`）；PHP8 下第一关（`0=="abc"`）和第三关（`md5(array)` 抛 TypeError）语义变了，先看版本（卡片 `r509`）。
+- 隐藏域/属性题不要只 curl 源码：真值可能由 headless Chrome 渲染，用 CSS 属性选择器 `[value^=...]` 逐位外带；同一次 page-load 每个候选换一个属性，否则级联只保留最后一条 `url()`（卡片 `r510`）。
+- Java/Spring 的 `/admin/ping` 一类参数：黑名单常漏 `\n`，正则用 `find()` 而非 `matches()`，`target=127.0.0.1%0Aid` 即可换行注入；`/fetch` 只校验初始 host 时，用短链 302 绕重定向（卡片 `r514`）。
 
 ### 云与环境支线：元数据是入口，凭证是跳板
 
@@ -87,5 +94,6 @@ ctf2 call user_get_practice_id_challenges_challengeid --param id=<GID> --param c
 - 原型链 / SSTI / JWT：`c013-flask-proto-config`、`c003-ssti-four-state`、`c002-jwt-three-state`。
 - SSRF / XSS：`c012-ssrf-loopback-notation`、`t006-ssrf-gopher-redis`、`t065-web-xss-csp-bypass`。
 - 文件与 XXE：`t070-lfi-filter-chain`、`c016-no-param-rce`、`c017-svg-xxe-render-ocr`、`r505-pdf-xfa-xxe-tika`。
+- PHP 源码/类型/CSS：`r508-source-extract-overwrite`、`r509-php7-loose-compare-trio`、`r510-css-attribute-oracle`、`r514-javamix-ping-newline-ssrf-redirect`。
 - 实例丢失/网关侦察：`r507-challenge-gateway-pprof`。
 - 平台语义：`r101-two-ledgers-ctf2-ctfplus`、`r401-ctf2-submit-receipts`、`r303-platform-rejects-correct-answer`。

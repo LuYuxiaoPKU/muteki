@@ -30,13 +30,14 @@
 | run-0049 | 10 obs + `shared/` | `ctfplus-run0049/`：DIGEST + 1 卡；案例 `yaklang-jwt` | 已入（WP 来源） | flag 来自官方题解；本地前半链实测，实例 502 未在线复核 |
 | run-0051 | 1 obs | — | **记录级** | UNICTF2025「Subgroup-Scribe」：32-bit 分组、四重旋转/四腔迭代、双输入差分相关 ⇒ 差分/DPA；启动即停，未解 |
 | run-0053 | 4,829 events + `shared/` | `ctfplus-run0053/`：DIGEST + 1 卡；案例 `unictf-jit-jmp-chain` | 已入 | UNICTF2025「什么？我不是汇编高手吗？」：mmap 自写代码 + 每 5 字节强制 E9，4 字节窗口拼 `0x4011f6`；在线解出 |
+| run-0055 | 22,645 events + `shared/` | `ctfplus-run0055/`：DIGEST + 7 卡；方法笔记补学习端接入/容器/提交语义与 PHP/Java 支线 | 已入 | ctfplus 学习端 Web 批量：P9189/P9292/P4699 三道 `isCorrect=true` 回执；run 级 gen2 判 no verified flag；4 小时复盘 |
 | run-0059 | 6,685 events + `shared/` | `ctfplus-run0059/`：DIGEST + 3 卡；案例 `securedoc-xfa-xxe` | 已入（WP 来源） | UNICTF2025 SecureDoc：PDF /XFA XXE；题面标注镜像丢失，gen1 solved=true、gen2 no verified flag；flag 来自多题 WP 的 SecureDoc 小节 |
 
 **删除前的结论**：CTF 知识已全部落盘。会随 graph 删除而消失的只有 0051 的
 题面原文（无解法、无新技法）；0047/0049 已按完整利用链入库。run-0025 按用户决定跳过。
 `shared/` 工作目录此前已清理，本次删除的是 observation/graph 本身。
 
-删除后新增的 run-0053 与 run-0059 已按同一口径入库（DIGEST + 卡 + 项目案例），见上表最后两行。
+删除后新增的 run-0053、run-0059 与 run-0055 已按同一口径入库（DIGEST + 卡 + 项目案例/方法笔记），见上表最后三行。
 
 ## 2. 桌面端会话核对（2026-12-13 复核，10 个）
 
@@ -71,6 +72,7 @@
 - run-0049：补做 DIGEST + 1 卡 + 项目案例（JWT 弱密钥 + 四文件拼口令 + 缓存竞态；flag 来自官方题解，实例未复核）。
 - run-0053：DIGEST + 1 卡 + 项目案例 + PWN 方法笔记补 JIT 分支（mmap 自写代码 + 每 5 字节强制 E9；在线解出）。
 - run-0059：DIGEST + 3 卡（XFA XXE / 多题 WP 归属 / 网关 pprof）+ 项目案例（SecureDoc；实例丢失，WP 来源未复核）。
+- run-0055：DIGEST + 7 卡（源码+extract、PHP7 松散比较、CSS oracle、平台假阳性、IPv6/证书、容器槽、JavaMix）+ 平台/Web 方法笔记补两节；三道题有 `isCorrect=true` 回执。
 
 ## 变更记录
 
@@ -82,3 +84,4 @@
 | 2026-12-13 | run-0049 补做 DIGEST + 1 卡 + 项目案例（WP 来源，实例未复核） | 用户「run-0049 加入消化」 |
 | 2026-12-13 | run-0053 补做 DIGEST + 1 卡 + 项目案例，PWN 方法笔记补 JIT/自写代码分支 | 用户「run-0053 加入消化」 |
 | 2026-12-14 | run-0059 补做 DIGEST + 3 卡 + 项目案例（实例丢失、WP 来源）；writeup 方法笔记补多题 WP 归属，web 方法笔记补 XFA | 用户「run-0059 消化」 |
+| 2026-12-14 | run-0055 补做 DIGEST + 7 卡；平台方法笔记补学习端接入/容器槽位/提交语义，web 方法笔记补 PHP 源码/类型与 Java 支线 | 用户「run-0055 消化」 |
