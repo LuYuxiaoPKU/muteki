@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ HARNESS_DIR = Path("/opt/muteki/arena-harness")
 DEFAULT_WORKSPACE = Path("/home/kali/workspace")
 AGENT_NAME = "arena"
 SESSION_ID = "arena-harness"
+DEFAULT_TURN_SECONDS = 1800.0
 
 PROTOCOL_MAP = {
     "openai.chat": "openai-completions",
@@ -274,16 +276,122 @@ def parse_deadline(help_text: str, started_at: float) -> float:
     return started_at + 5 * 3600
 
 
+def local_time_text(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(epoch))
+
+
+def is_connectivity_probe(help_text: str) -> bool:
+    text = help_text.lower()
+    return any(marker in text for marker in ("connectivity check", "connectivity probe", "connectivity-check", "arena simple challenge"))
+
+
+def build_time_budget(deadline: float, started_at: float, *, probe: bool, now: float | None = None) -> str:
+    """Describe the remaining time and the hard triage/rotation rules."""
+    now = time.time() if now is None else now
+    total_seconds = max(60.0, deadline - started_at)
+    remaining_seconds = max(0.0, deadline - now)
+    total_minutes = max(1, int(total_seconds // 60))
+    remaining_minutes = max(0, int(remaining_seconds // 60))
+    deadline_text = local_time_text(deadline)
+    if probe:
+        return (
+            f"TIME: absolute deadline {deadline_text}; about {remaining_minutes} minute(s) left. "
+            "This is a connectivity probe: solve the single probe statement and submit its flag promptly; "
+            "do not call start or close."
+        )
+
+    survey_minutes = min(30, max(5, int(total_minutes * 0.10)))
+    challenge_minutes = min(20, max(8, int(total_minutes * 0.07)))
+    final_minutes = min(20, max(5, int(total_minutes * 0.07)))
+    wrapup_seconds = min(45 * 60, max(2 * challenge_minutes * 60, total_seconds * 0.25))
+    lines = [
+        f"TIME BUDGET (hard rules). Absolute deadline: {deadline_text}. About {remaining_minutes} minute(s) left.",
+        (
+            f"- Broad triage: use at most the first {survey_minutes} minutes to survey every challenge statement "
+            "and handout inventory; take only quick wins (roughly <=5 minutes each). Do not start a deep dive "
+            "before every challenge has been seen or explicitly parked."
+        ),
+        (
+            f"- Per-challenge box: {challenge_minutes} minutes without an accepted flag or a concrete, verifiable "
+            "next step -> park it, write the state to PROGRESS.md, close its environment, and rotate to an "
+            "unattempted challenge."
+        ),
+        (
+            "- Do not prefer offline challenges just because they avoid an environment slot. Three live "
+            "environments are available; use them for the challenge you are actively working, and close parked ones."
+        ),
+        (
+            f"- Final {final_minutes} minutes: no new deep dives; submit every confirmed flag, finish near-ready "
+            "extraction, and wrap up."
+        ),
+    ]
+    if now < started_at + survey_minutes * 60:
+        lines.append("- You are still in the broad-triage phase. Finish the survey before committing to one deep challenge.")
+    if remaining_seconds <= final_minutes * 60:
+        lines.append("- FINAL PHASE NOW: stop analysis/exploitation unless it is within minutes of a flag; submit anything ready immediately.")
+    elif remaining_seconds <= wrapup_seconds:
+        lines.append("- WRAP-UP PHASE: only continue work that is within minutes of an accepted flag; abandon other paths and prioritize submissions.")
+    return "\n".join(lines)
+
+
+def turn_timeout_seconds() -> float | None:
+    raw = env_string("MUTEKI_HARNESS_TURN_SECONDS", str(int(DEFAULT_TURN_SECONDS)))
+    try:
+        value = float(raw)
+    except ValueError:
+        value = DEFAULT_TURN_SECONDS
+    if value <= 0:
+        return None
+    return max(5.0, value)
+
+
+def _signal_process_group(proc: subprocess.Popen[Any], sig: int) -> None:
+    try:
+        os.killpg(os.getpgid(proc.pid), sig)
+    except OSError:
+        pass
+
+
+def run_pi_turn(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_seconds: float | None) -> tuple[int, bool]:
+    """Run one non-interactive Pi turn, killing the whole process group on timeout."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    if timeout_seconds is None:
+        return proc.wait(), False
+    try:
+        return proc.wait(timeout=timeout_seconds), False
+    except subprocess.TimeoutExpired:
+        log(f"Pi turn exceeded {int(timeout_seconds)}s; interrupting the whole process group")
+        _signal_process_group(proc, signal.SIGTERM)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _signal_process_group(proc, signal.SIGKILL)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        return (proc.returncode if proc.returncode is not None else 124), True
+
+
 def summarize_unresolved(challenges: list[dict[str, Any]]) -> str:
     lines: list[str] = []
     for item in challenges:
         if item.get("is_completed"):
             continue
         code = str(item.get("unique_code") or item.get("code") or "?")
+        title = str(item.get("title") or item.get("name") or "")
         flags = f"{item.get('correct_flag_count', 0)}/{item.get('flag_count', '?')}"
         points = item.get("points", item.get("total_score", ""))
         category = item.get("category") or item.get("direction") or ""
         parts = [code]
+        if title:
+            parts.append(title)
         if category:
             parts.append(str(category))
         if points != "":
@@ -293,36 +401,51 @@ def summarize_unresolved(challenges: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def build_prompt(attempt_no: int, challenges: list[dict[str, Any]]) -> str:
+def build_prompt(
+    attempt_no: int,
+    challenges: list[dict[str, Any]],
+    *,
+    deadline: float,
+    started_at: float,
+    probe: bool = False,
+    interrupted: bool = False,
+) -> str:
     unresolved = [item for item in challenges if not item.get("is_completed")]
+    time_budget = build_time_budget(deadline, started_at, probe=probe)
+    if probe:
+        return (
+            "You are the autonomous CTF solver for this Cyber Arena connectivity probe. "
+            "Read ARENA_HELP.md in the current workspace first. This is a connectivity check only: "
+            "do not call start or close; the single probe statement in `description` is the whole task. "
+            "Solve it locally with the installed tools and submit the flag with `arena-ctl submit` immediately. "
+            f"{time_budget} Do not ask for confirmation."
+        )
     if attempt_no <= 1:
+        listing = summarize_unresolved(challenges)
+        listing_text = f"\n\nCurrent unresolved challenges:\n{listing}\n" if listing else ""
         return (
             "You are the autonomous CTF solver for this Cyber Arena attempt. "
-            "Read ARENA_HELP.md in the current workspace first, then run `arena-ctl list` "
-            "and begin solving the challenges immediately. If ARENA_HELP.md says this is a "
-            "connectivity check/probe, do not call start or close; the probe statement in "
-            "`description` is the whole task, solve it and submit its flag with "
-            "`arena-ctl submit`. Otherwise use `arena-ctl start`, `arena-ctl files`, "
-            "`arena-ctl get`, `arena-ctl submit`, and `arena-ctl close` for the official "
-            "challenges API. Use the knowledge_search tool and the installed CTF tools as "
-            "needed. Work until all challenges are completed or the attempt window ends. "
-            "In the formal competition there is one 5-hour attempt with up to 25 "
-            "challenges and at most 3 live challenge environments; submit each accepted "
-            "flag immediately and keep working until every challenge is complete or the "
-            "window closes. Do not ask for confirmation and do not stop after only "
-            "inspecting the challenge list."
+            "Read ARENA_HELP.md in the current workspace first, then run `arena-ctl list`, "
+            "survey every challenge statement and handout inventory, and begin solving. "
+            "Use `arena-ctl start`, `arena-ctl files`, `arena-ctl get`, `arena-ctl submit`, and "
+            "`arena-ctl close` for the official challenges API. Use knowledge_search and the installed "
+            "CTF tools as needed. Work until all challenges are completed or the attempt window ends. "
+            "In the formal competition there is one 5-hour attempt with up to 25 challenges and at most "
+            "3 live challenge environments; submit each accepted flag immediately and keep working until "
+            "every challenge is complete or the window closes. Do not ask for confirmation and do not stop "
+            "after only inspecting the challenge list."
+            f"{listing_text}\n{time_budget}"
         )
     listing = summarize_unresolved(challenges)
+    checkpoint = " This is a timed checkpoint; the previous turn may have been interrupted by the harness. Re-check the workspace, files, and any background processes before continuing, and do not restart completed analysis." if interrupted else " This is a timed checkpoint; update PROGRESS.md before continuing."
     return (
-        f"You are continuing Cyber Arena attempt work (turn {attempt_no}). "
+        f"You are continuing Cyber Arena attempt work (turn {attempt_no}).{checkpoint} "
         f"There are still {len(unresolved)} unresolved challenge(s):\n{listing}\n\n"
-        "Re-read ARENA_HELP.md if needed, check current progress with `arena-ctl list`, "
-        "and keep solving. Submit any flag you find immediately with `arena-ctl submit`. "
-        "If ARENA_HELP.md says this is a connectivity check/probe, do not call start or "
-        "close; otherwise remember to start each challenge before submitting it, and "
-        "close environments you no longer need when the three-slot limit is tight. Do "
-        "not stop while any challenge can still be progressed; update PROGRESS.md with "
-        "what you tried."
+        "Re-read ARENA_HELP.md if needed, check current progress with `arena-ctl list`, and keep solving. "
+        "Submit any flag you find immediately with `arena-ctl submit`. If ARENA_HELP.md says this is a "
+        "connectivity check/probe, do not call start or close; otherwise remember to start each challenge "
+        "before submitting it. Do not stop while any challenge can still be progressed.\n\n"
+        f"{time_budget}"
     )
 
 
@@ -401,7 +524,8 @@ def main() -> int:
 
     deadline = parse_deadline(help_text, started_at)
     remaining = deadline - time.time()
-    log(f"attempt deadline in {int(remaining)}s")
+    probe = is_connectivity_probe(help_text)
+    log(f"attempt deadline in {int(remaining)}s ({local_time_text(deadline)})")
     if remaining <= 0:
         log("attempt window already expired")
         return 0
@@ -418,6 +542,9 @@ def main() -> int:
     except ValueError:
         max_turns = 1000
     thinking = env_string("MUTEKI_THINKING")
+    turn_timeout = turn_timeout_seconds()
+    log(f"per-turn checkpoint timeout: {int(turn_timeout)}s" if turn_timeout else "per-turn checkpoint timeout: disabled")
+    interrupted_previous = False
 
     while time.time() < deadline - 20 and turn < max_turns:
         if challenges:
@@ -427,7 +554,7 @@ def main() -> int:
                 log(f"all {total} challenge(s) completed; finishing attempt")
                 api_call("POST", "challenges/finish", timeout=30)
                 return 0
-            log(f"progress: {completed}/{total} completed, {solved} flag(s) accepted")
+            log(f"progress: {completed}/{total} completed, {solved} flag(s) accepted; remaining={int(deadline - time.time())}s")
             progress = (completed, solved)
             if previous_progress is not None:
                 if progress > previous_progress:
@@ -436,7 +563,14 @@ def main() -> int:
                     no_progress_turns += 1
             previous_progress = progress
         turn += 1
-        prompt = build_prompt(turn, challenges)
+        prompt = build_prompt(
+            turn,
+            challenges,
+            deadline=deadline,
+            started_at=started_at,
+            probe=probe,
+            interrupted=interrupted_previous,
+        )
         cmd = [
             pi,
             "--print",
@@ -454,14 +588,21 @@ def main() -> int:
         if thinking:
             cmd += ["--thinking", thinking]
         cmd.append(prompt)
-        log(f"starting Pi turn {turn} (unresolved={sum(1 for c in challenges if not c.get('is_completed')) if challenges else '?'})")
+        time_left = deadline - time.time()
+        turn_budget = None
+        if turn_timeout is not None:
+            turn_budget = min(turn_timeout, max(5.0, time_left - 5.0))
+        log(
+            f"starting Pi turn {turn} (unresolved={sum(1 for c in challenges if not c.get('is_completed')) if challenges else '?'}, "
+            f"timeout={int(turn_budget) if turn_budget else 'none'}s)"
+        )
         try:
-            result = subprocess.run(cmd, cwd=str(workspace), env=env, stdin=subprocess.DEVNULL)
-            rc = result.returncode
+            rc, interrupted_previous = run_pi_turn(cmd, cwd=workspace, env=env, timeout_seconds=turn_budget)
         except Exception as exc:  # noqa: BLE001
             log(f"failed to start Pi: {exc}")
             rc = 127
-        log(f"Pi turn {turn} exited with code {rc}")
+            interrupted_previous = False
+        log(f"Pi turn {turn} exited with code {rc}{' (interrupted at checkpoint)' if interrupted_previous else ''}")
 
         status, data, raw = api_call("GET", "challenges", timeout=30)
         if status == 200:
@@ -484,8 +625,8 @@ def main() -> int:
                 api_call("POST", "challenges/finish", timeout=30)
                 return 0
 
-        if no_progress_turns > 0:
-            delay = min(3 * no_progress_turns, 60)
+        if no_progress_turns > 0 and not interrupted_previous:
+            delay = min(3 * no_progress_turns, 10)
             if time.time() + delay < deadline - 20:
                 log(f"no new progress for {no_progress_turns} turn(s); waiting {delay}s before continuing")
                 time.sleep(delay)

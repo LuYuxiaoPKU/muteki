@@ -15,14 +15,21 @@ pre-test and formal runs.
   `AGENTS.md` on the slim base; defaults to `muteki-worker-slim-base:latest`.
 - `entrypoint.py` — reads the platform bootstrap from env/files, maps the
   platform model-provider env references into a Pi `models.json`, prepares the
-  workspace and drives Pi in `--print` turns until the attempt is finished.
+  workspace, and drives Pi in `--print` turns. Each turn is capped by a
+  wall-clock checkpoint (default 30 minutes); when Pi does not exit, the
+  harness kills its process group and starts a continuation turn with the
+  remaining time, current progress, and unresolved challenge list. The prompt
+  also enforces a broad-triage first pass, a per-challenge time box, and a
+  final submission window.
 - `arena_ctl.py` — small stdlib client for the official challenges API; the
   image exposes it as `arena-ctl`.
 - `AGENTS.md` — solver instructions copied into the workspace as `AGENTS.md`.
 
-The baked `knowledge_search` extension still serves the kernel's own notes
-(`project-kb`) and the curated payloads/PoC/nuclei corpus; the 6 GB third-party
-`ctf-kb` tree and its index are intentionally not included in the slim image.
+The baked `knowledge_search` extension serves the kernel's own notes
+(`project-kb`) and the worker/curated payload/PoC/nuclei corpus; the 6 GB
+third-party `ctf-kb` tree and its index are intentionally not included in the
+slim image. `AGENTS.md` reflects that limitation instead of asking the solver
+for the unavailable corpus.
 
 ## Build
 
@@ -39,6 +46,13 @@ image is `linux/amd64`; verify its size with:
 docker image inspect muteki-arena-harness:slim --format '{{.Size}}'
 ```
 
+Run the lightweight prompt/checkpoint tests with:
+
+```bash
+cd docker/arena-harness
+python3 -m unittest -v test_entrypoint.py
+```
+
 ## Platform configuration
 
 Create a Harness image entry pointing at the pushed image (e.g.
@@ -53,7 +67,8 @@ variables:
 Optional literals: `MUTEKI_MODEL_REASONING=true`,
 `MUTEKI_MODEL_CONTEXT_WINDOW`, `MUTEKI_MODEL_MAX_TOKENS`,
 `MUTEKI_MODEL_AUTH_HEADER`, `MUTEKI_THINKING`,
-`MUTEKI_HARNESS_MAX_TURNS`.
+`MUTEKI_HARNESS_TURN_SECONDS` (default `1800`; set `0` to disable timed
+checkpoints), `MUTEKI_HARNESS_MAX_TURNS`.
 
 Bind those vars to a domestic model provider configured on the platform.
 Only `openai.chat`, `openai.responses` and `anthropic.messages` are accepted;
