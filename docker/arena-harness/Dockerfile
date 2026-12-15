@@ -4,10 +4,12 @@ FROM ${BASE_IMAGE}
 USER root
 COPY entrypoint.py /opt/muteki/arena-harness/entrypoint.py
 COPY arena_ctl.py /opt/muteki/arena-harness/arena_ctl.py
+COPY swarm_ctl.py /opt/muteki/arena-harness/swarm_ctl.py
 COPY AGENTS.md /opt/muteki/arena-harness/AGENTS.md
-RUN chmod 0755 /opt/muteki/arena-harness/entrypoint.py /opt/muteki/arena-harness/arena_ctl.py && \
+RUN chmod 0755 /opt/muteki/arena-harness/entrypoint.py /opt/muteki/arena-harness/arena_ctl.py /opt/muteki/arena-harness/swarm_ctl.py && \
     ln -sfn /opt/muteki/arena-harness/arena_ctl.py /usr/local/bin/arena-ctl && \
-    python3 -m py_compile /opt/muteki/arena-harness/entrypoint.py /opt/muteki/arena-harness/arena_ctl.py
+    ln -sfn /opt/muteki/arena-harness/swarm_ctl.py /usr/local/bin/swarm-ctl && \
+    python3 -m py_compile /opt/muteki/arena-harness/entrypoint.py /opt/muteki/arena-harness/arena_ctl.py /opt/muteki/arena-harness/swarm_ctl.py
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     LANG=C.UTF-8 \
