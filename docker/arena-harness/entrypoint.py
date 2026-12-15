@@ -284,9 +284,16 @@ def local_time_text(epoch: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(epoch))
 
 
-def is_connectivity_probe(help_text: str) -> bool:
-    text = help_text.lower()
-    return any(marker in text for marker in ("connectivity check", "connectivity probe", "connectivity-check", "arena simple challenge"))
+def is_connectivity_probe(help_text: str, challenges: list[dict[str, Any]] | None = None) -> bool:
+    markers = ("connectivity check", "connectivity probe", "connectivity-check", "arena simple challenge")
+    text = (help_text or "").lower()
+    if any(marker in text for marker in markers):
+        return True
+    for item in challenges or []:
+        blob = f"{item.get('title') or ''} {item.get('unique_code') or ''}".lower()
+        if any(marker in blob for marker in markers):
+            return True
+    return False
 
 
 def build_time_budget(deadline: float, started_at: float, *, probe: bool, now: float | None = None) -> str:
@@ -1016,7 +1023,6 @@ def main() -> int:
 
     deadline = parse_deadline(help_text, started_at)
     remaining = deadline - time.time()
-    probe = is_connectivity_probe(help_text)
     log(f"attempt deadline in {int(remaining)}s ({local_time_text(deadline)})")
     if remaining <= 0:
         log("attempt window already expired")
@@ -1025,6 +1031,7 @@ def main() -> int:
     challenges = wait_for_sidecar(min(180.0, max(15.0, remaining - 30)))
     if challenges is None:
         challenges = []
+    probe = is_connectivity_probe(help_text, challenges)
 
     thinking = env_string("MUTEKI_THINKING")
     turn_timeout = turn_timeout_seconds()

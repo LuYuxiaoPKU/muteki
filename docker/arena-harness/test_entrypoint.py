@@ -82,6 +82,12 @@ class PromptTests(unittest.TestCase):
         self.assertIn("do not call start or close", prompt)
         self.assertNotIn("Broad triage:", prompt)
 
+    def test_probe_detected_from_challenge_title_or_help(self) -> None:
+        probe_challenges = [{"unique_code": "probe-1", "title": "Arena Simple Challenge 01"}]
+        self.assertTrue(entrypoint.is_connectivity_probe("generic platform help", probe_challenges))
+        self.assertTrue(entrypoint.is_connectivity_probe("This is a connectivity check", CHALLENGES))
+        self.assertFalse(entrypoint.is_connectivity_probe("generic platform help", CHALLENGES))
+
 
 class SwarmTests(unittest.TestCase):
     def test_swarm_size_defaults_to_three_and_clamps(self) -> None:
