@@ -6,6 +6,9 @@ from __future__ import annotations
 import sys
 import time
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import entrypoint
 
@@ -79,7 +82,7 @@ class TimeoutTests(unittest.TestCase):
         started = time.monotonic()
         rc, timed_out = entrypoint.run_pi_turn(
             [sys.executable, "-c", "import time; time.sleep(30)"],
-            cwd=entrypoint.Path("."),
+            cwd=Path("."),
             env={},
             timeout_seconds=0.5,
         )
