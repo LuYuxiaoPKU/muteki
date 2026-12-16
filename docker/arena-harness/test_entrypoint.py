@@ -5,16 +5,21 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import arena_ctl
 import entrypoint
 import swarm_ctl
 
@@ -87,6 +92,21 @@ class PromptTests(unittest.TestCase):
         self.assertTrue(entrypoint.is_connectivity_probe("generic platform help", probe_challenges))
         self.assertTrue(entrypoint.is_connectivity_probe("This is a connectivity check", CHALLENGES))
         self.assertFalse(entrypoint.is_connectivity_probe("generic platform help", CHALLENGES))
+
+    def test_swarm_time_budget_has_no_broad_triage_and_has_extension(self) -> None:
+        now = time.time()
+        budget = entrypoint.build_time_budget(
+            now + 4 * 3600,
+            now - 300,
+            probe=False,
+            swarm=True,
+            time_box_seconds=1800,
+        )
+        self.assertNotIn("Broad triage:", budget)
+        self.assertIn("ONE assigned challenge", budget)
+        self.assertIn("Assignment box: about 30 minutes", budget)
+        self.assertIn("EXTEND:", budget)
+        self.assertIn("swarm-ctl note", budget)
 
 
 class SwarmTests(unittest.TestCase):
@@ -161,12 +181,116 @@ class SwarmTests(unittest.TestCase):
             deadline=now + 4 * 3600,
             started_at=now - 300,
             notes=[{"ts": now, "worker": "worker-1", "challenge": "ch-a", "kind": "finding", "text": "partial clue"}],
+            artifacts=["handouts/a.zip", "notes.txt"],
+            time_box_seconds=1800,
         )
         self.assertIn("worker-2 of 3", prompt)
         self.assertIn("Example reverse (ch-a)", prompt)
         self.assertIn("swarm-ctl context", prompt)
         self.assertIn("partial clue", prompt)
         self.assertIn("do not switch to another challenge yourself", prompt)
+        self.assertIn("arena-ctl download <code> '<path>' -o <file>", prompt)
+        self.assertIn("Existing files from earlier attempts in work/ch-a/", prompt)
+        self.assertIn("handouts/a.zip", prompt)
+        self.assertIn("Keep your context compact", prompt)
+        self.assertIn("EXTEND:", prompt)
+        self.assertNotIn("Broad triage:", prompt)
+
+    def test_extension_notes_require_worker_challenge_prefix_and_freshness(self) -> None:
+        now = time.time()
+        notes = [
+            {"ts": now - 100, "worker": "worker-1", "challenge": "ch-a", "kind": "status", "text": "EXTEND: need 10m"},
+        ]
+        self.assertTrue(entrypoint.notes_request_extension(notes, "worker-1", "ch-a", now - 200))
+        self.assertFalse(entrypoint.notes_request_extension(notes, "worker-2", "ch-a", now - 200))
+        self.assertFalse(entrypoint.notes_request_extension(notes, "worker-1", "ch-b", now - 200))
+        self.assertFalse(entrypoint.notes_request_extension(notes, "worker-1", "ch-a", now - 50))
+        notes[0]["text"] = "still working"
+        self.assertFalse(entrypoint.notes_request_extension(notes, "worker-1", "ch-a", now - 200))
+
+    def test_summarize_pi_session_extracts_last_text_and_command(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sessions = Path(td) / "proj"
+            sessions.mkdir()
+            path = sessions / "2026-12-15T12-00-00-000Z_arena-swarm-1-a1.jsonl"
+            records = [
+                {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "old summary"}]}},
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "hidden"},
+                            {"type": "text", "text": "Found admin token; next exploit the upload. flag{TOPSECRET}"},
+                            {"type": "toolCall", "name": "bash", "arguments": {"command": "arena-ctl download ch-a handouts/a.zip -o a.zip"}},
+                        ],
+                    },
+                },
+            ]
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            summary = entrypoint.summarize_pi_session(Path(td), "arena-swarm-1-a1")
+            self.assertIn("Found admin token", summary)
+            self.assertIn("arena-ctl download ch-a", summary)
+            self.assertNotIn("TOPSECRET", summary)
+
+    def test_timebox_defaults_and_extension_env(self) -> None:
+        self.assertEqual(entrypoint.DEFAULT_TURN_SECONDS, 1800.0)
+        with mock.patch.dict(os.environ, {"MUTEKI_HARNESS_TURN_SECONDS": "", "MUTEKI_HARNESS_EXTENSION_SECONDS": ""}):
+            self.assertEqual(entrypoint.turn_timeout_seconds(), 1800.0)
+            self.assertEqual(entrypoint.extension_seconds(), 900.0)
+        with mock.patch.dict(os.environ, {"MUTEKI_HARNESS_TURN_SECONDS": "60", "MUTEKI_HARNESS_EXTENSION_SECONDS": "0"}):
+            self.assertEqual(entrypoint.turn_timeout_seconds(), 60.0)
+            self.assertEqual(entrypoint.extension_seconds(), 0.0)
+
+
+class ArenaCtlTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.paths: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                outer.paths.append(self.path)
+                body = b"handout-bytes"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_download_and_get_bare_path_resolve_challenge_file_url(self) -> None:
+        env = {
+            "ARENA_SOLVER_BASE_URL": f"http://127.0.0.1:{self.port}",
+            "ARENA_SOLVER_TOKEN": "test-token",
+            "SWARM_ASSIGNED_CHALLENGE": "ch-env",
+        }
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, env, clear=False):
+            out1 = Path(td) / "a.bin"
+            out2 = Path(td) / "b.bin"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(arena_ctl.main(["download", "ch-1", "handouts/a.zip", "-o", str(out1)]), 0)
+                self.assertEqual(arena_ctl.main(["get", "handouts/b.txt", "-o", str(out2)]), 0)
+            self.assertEqual(out1.read_bytes(), b"handout-bytes")
+            self.assertEqual(out2.read_bytes(), b"handout-bytes")
+        self.assertEqual(len(self.paths), 2)
+        first = urllib.parse.urlparse(self.paths[0])
+        second = urllib.parse.urlparse(self.paths[1])
+        self.assertEqual(first.path, "/openapi/v1/challenges/files")
+        self.assertEqual(urllib.parse.parse_qs(first.query), {"unique_code": ["ch-1"], "path": ["handouts/a.zip"]})
+        self.assertEqual(second.path, "/openapi/v1/challenges/files")
+        self.assertEqual(urllib.parse.parse_qs(second.query), {"unique_code": ["ch-env"], "path": ["handouts/b.txt"]})
 
 
 class TimeoutTests(unittest.TestCase):

@@ -146,16 +146,20 @@ def _resolve_url(path: str) -> str:
     return f"{api_base}/{path}"
 
 
-def cmd_get(args: argparse.Namespace) -> int:
-    url = _resolve_url(args.path)
+def _file_url(unique_code: str, path: str) -> str:
+    query = urllib.parse.urlencode({"unique_code": unique_code, "path": path})
+    return _api_url(f"challenges/files?{query}")
+
+
+def _download(url: str, output: str | None, timeout: float) -> int:
     req = urllib.request.Request(url, method="GET", headers=_headers(False))
     try:
-        with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read()
-            if args.output:
-                with open(args.output, "wb") as handle:
+            if output:
+                with open(output, "wb") as handle:
                     handle.write(body)
-                print(f"{args.output}: {len(body)} bytes", file=sys.stderr)
+                print(f"{output}: {len(body)} bytes", file=sys.stderr)
             else:
                 sys.stdout.buffer.write(body)
             return 0 if 200 <= resp.status < 300 else 1
@@ -167,6 +171,20 @@ def cmd_get(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"[arena-ctl] request failed: {exc}", file=sys.stderr)
         return 2
+
+
+def cmd_download(args: argparse.Namespace) -> int:
+    return _download(_file_url(args.unique_code, args.path), args.output, args.timeout)
+
+
+def cmd_get(args: argparse.Namespace) -> int:
+    code = (getattr(args, "unique_code", "") or os.environ.get("SWARM_ASSIGNED_CHALLENGE", "")).strip()
+    bare_path = not args.path.startswith(("http://", "https://", "/"))
+    if bare_path and code:
+        url = _file_url(code, args.path)
+    else:
+        url = _resolve_url(args.path)
+    return _download(url, args.output, args.timeout)
 
 
 def cmd_raw(args: argparse.Namespace) -> int:
@@ -215,9 +233,17 @@ def build_parser() -> argparse.ArgumentParser:
     add_timeout(p)
     p.set_defaults(func=cmd_files)
 
-    p = sub.add_parser("get", help="GET an API path returned in a file listing")
+    p = sub.add_parser("download", help="download a challenge statement or handout")
+    p.add_argument("unique_code")
+    p.add_argument("path", help="path from `arena-ctl files`, e.g. handouts/archive.zip")
+    p.add_argument("-o", "--output", help="write response bytes to a file instead of stdout")
+    add_timeout(p)
+    p.set_defaults(func=cmd_download)
+
+    p = sub.add_parser("get", help="GET an API path or download URL")
     p.add_argument("path")
     p.add_argument("-o", "--output", help="write response bytes to a file instead of stdout")
+    p.add_argument("--code", "--unique-code", dest="unique_code", default="", help="resolve a bare handout path for this challenge code")
     add_timeout(p)
     p.set_defaults(func=cmd_get)
 

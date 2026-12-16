@@ -31,7 +31,8 @@ HARNESS_DIR = Path("/opt/muteki/arena-harness")
 DEFAULT_WORKSPACE = Path("/home/kali/workspace")
 AGENT_NAME = "arena"
 SESSION_ID = "arena-harness"
-DEFAULT_TURN_SECONDS = 1200.0
+DEFAULT_TURN_SECONDS = 1800.0
+DEFAULT_EXTENSION_SECONDS = 900.0
 DEFAULT_SWARM_SIZE = 3
 MAX_SWARM_SIZE = 5
 
@@ -296,7 +297,15 @@ def is_connectivity_probe(help_text: str, challenges: list[dict[str, Any]] | Non
     return False
 
 
-def build_time_budget(deadline: float, started_at: float, *, probe: bool, now: float | None = None) -> str:
+def build_time_budget(
+    deadline: float,
+    started_at: float,
+    *,
+    probe: bool,
+    now: float | None = None,
+    swarm: bool = False,
+    time_box_seconds: float | None = None,
+) -> str:
     """Describe the remaining time and the hard triage/rotation rules."""
     now = time.time() if now is None else now
     total_seconds = max(60.0, deadline - started_at)
@@ -315,29 +324,58 @@ def build_time_budget(deadline: float, started_at: float, *, probe: bool, now: f
     challenge_minutes = min(20, max(8, int(total_minutes * 0.07)))
     final_minutes = min(20, max(5, int(total_minutes * 0.07)))
     wrapup_seconds = min(45 * 60, max(2 * challenge_minutes * 60, total_seconds * 0.25))
-    lines = [
-        f"TIME BUDGET (hard rules). Absolute deadline: {deadline_text}. About {remaining_minutes} minute(s) left.",
-        (
-            f"- Broad triage: use at most the first {survey_minutes} minutes to survey every challenge statement "
-            "and handout inventory; take only quick wins (roughly <=5 minutes each). Do not start a deep dive "
-            "before every challenge has been seen or explicitly parked."
-        ),
-        (
-            f"- Per-challenge box: {challenge_minutes} minutes without an accepted flag or a concrete, verifiable "
-            "next step -> park it, record the state with `swarm-ctl note`/PROGRESS.md, close its environment, and "
-            "rotate to an unattempted challenge."
-        ),
-        (
-            "- Do not prefer offline challenges just because they avoid an environment slot. Three live "
-            "environments are available; use them for the challenge you are actively working, and close parked ones."
-        ),
-        (
-            f"- Final {final_minutes} minutes: no new deep dives; submit every confirmed flag, finish near-ready "
-            "extraction, and wrap up."
-        ),
-    ]
-    if now < started_at + survey_minutes * 60:
-        lines.append("- You are still in the broad-triage phase. Finish the survey before committing to one deep challenge.")
+    if swarm:
+        box_seconds = max(60.0, float(time_box_seconds or DEFAULT_TURN_SECONDS))
+        box_minutes = max(1, int(round(box_seconds / 60.0)))
+        extension_minutes = max(1, int(round(max(0.0, extension_seconds()) / 60.0)))
+        lines = [
+            f"TIME BUDGET (hard rules). Absolute deadline: {deadline_text}. About {remaining_minutes} minute(s) left.",
+            (
+                "- You are responsible for exactly ONE assigned challenge this turn. Do not survey other "
+                "challenges or switch challenges yourself."
+            ),
+            (
+                f"- Assignment box: about {box_minutes} minutes. Keep working while you have a concrete, "
+                "verifiable next step. At least 3 minutes before the box ends, post "
+                "`swarm-ctl note --kind status --challenge <code> \"EXTEND: <why and next step>\"` if you "
+                f"need more time; the supervisor may grant one {extension_minutes}-minute extension. "
+                "Otherwise finish or park cleanly before the box expires, because the supervisor will "
+                "interrupt the process when the box ends."
+            ),
+            (
+                "- Post a short status note with `swarm-ctl note` immediately after reading the statement, "
+                "and update it after every major finding or blocker. Your session context is lost when the "
+                "box ends; only your shared notes and files in work/<unique_code>/ survive for the next worker."
+            ),
+            (
+                f"- Final {final_minutes} minutes: no new deep dives; submit every confirmed flag, finish near-ready "
+                "extraction, and wrap up."
+            ),
+        ]
+    else:
+        lines = [
+            f"TIME BUDGET (hard rules). Absolute deadline: {deadline_text}. About {remaining_minutes} minute(s) left.",
+            (
+                f"- Broad triage: use at most the first {survey_minutes} minutes to survey every challenge statement "
+                "and handout inventory; take only quick wins (roughly <=5 minutes each). Do not start a deep dive "
+                "before every challenge has been seen or explicitly parked."
+            ),
+            (
+                f"- Per-challenge box: {challenge_minutes} minutes without an accepted flag or a concrete, verifiable "
+                "next step -> park it, record the state with `swarm-ctl note`/PROGRESS.md, close its environment, and "
+                "rotate to an unattempted challenge."
+            ),
+            (
+                "- Do not prefer offline challenges just because they avoid an environment slot. Three live "
+                "environments are available; use them for the challenge you are actively working, and close parked ones."
+            ),
+            (
+                f"- Final {final_minutes} minutes: no new deep dives; submit every confirmed flag, finish near-ready "
+                "extraction, and wrap up."
+            ),
+        ]
+        if now < started_at + survey_minutes * 60:
+            lines.append("- You are still in the broad-triage phase. Finish the survey before committing to one deep challenge.")
     if remaining_seconds <= final_minutes * 60:
         lines.append("- FINAL PHASE NOW: stop analysis/exploitation unless it is within minutes of a flag; submit anything ready immediately.")
     elif remaining_seconds <= wrapup_seconds:
@@ -354,6 +392,15 @@ def turn_timeout_seconds() -> float | None:
     if value <= 0:
         return None
     return max(5.0, value)
+
+
+def extension_seconds() -> float:
+    raw = env_string("MUTEKI_HARNESS_EXTENSION_SECONDS", str(int(DEFAULT_EXTENSION_SECONDS)))
+    try:
+        value = float(raw)
+    except ValueError:
+        value = DEFAULT_EXTENSION_SECONDS
+    return max(0.0, value)
 
 
 def swarm_size_setting() -> int:
@@ -384,6 +431,112 @@ def terminate_process_group(proc: subprocess.Popen[Any], grace_seconds: float = 
             proc.wait(timeout=grace_seconds)
         except subprocess.TimeoutExpired:
             pass
+
+
+def notes_request_extension(
+    notes: list[dict[str, Any]],
+    worker: str,
+    challenge: str,
+    since: float = 0.0,
+) -> bool:
+    for note in reversed(notes):
+        if not isinstance(note, dict):
+            continue
+        if str(note.get("worker") or "") != worker or str(note.get("challenge") or "") != challenge:
+            continue
+        ts = note.get("ts")
+        if isinstance(ts, (int, float)) and ts < since:
+            continue
+        if str(note.get("text") or "").strip().upper().startswith("EXTEND"):
+            return True
+    return False
+
+
+def _redact_note_text(text: str) -> str:
+    text = re.sub(r"flag\{[^}]*\}", "flag{<redacted>}", text)
+    text = re.sub(r"(?i)(flag(?:['\" =:]+))[A-Za-z0-9_\-{}]{8,}", r"\1<redacted>", text)
+    return text
+
+
+def summarize_pi_session(session_dir: Path | str | None, session_id: str, max_chars: int = 1400) -> str:
+    """Extract the last assistant summary and recent commands from a Pi session JSONL."""
+    if not session_dir or not session_id:
+        return ""
+    root = Path(session_dir)
+    if not root.exists():
+        return ""
+    candidates: list[Path] = []
+    try:
+        for path in root.rglob("*.jsonl"):
+            if session_id in path.name:
+                candidates.append(path)
+        if not candidates:
+            candidates = list(root.rglob("*.jsonl"))
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return ""
+    if not candidates:
+        return ""
+    path = candidates[0]
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > 2_000_000:
+                handle.seek(size - 2_000_000)
+            chunk = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    last_text = ""
+    tool_cmds: list[str] = []
+    for raw in reversed(chunk.splitlines()):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != "message":
+            continue
+        msg = obj.get("message")
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            if content.strip() and not last_text:
+                last_text = content.strip()
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = part.get("type")
+                if ptype == "text" and not last_text:
+                    text = str(part.get("text") or "").strip()
+                    if text:
+                        last_text = text
+                elif ptype == "toolCall":
+                    name = str(part.get("name") or "")
+                    args = part.get("arguments")
+                    if isinstance(args, dict):
+                        arg_text = str(args.get("command") or args.get("path") or args)
+                    else:
+                        arg_text = str(args)
+                    if len(tool_cmds) < 3:
+                        tool_cmds.append(f"{name} {arg_text}".strip())
+        if last_text and len(tool_cmds) >= 2:
+            break
+    pieces: list[str] = []
+    if last_text:
+        pieces.append("last assistant text: " + re.sub(r"\s+", " ", last_text)[:700])
+    if tool_cmds:
+        pieces.append(
+            "recent commands: "
+            + " | ".join(re.sub(r"\s+", " ", cmd)[:240] for cmd in tool_cmds)
+        )
+    summary = _redact_note_text("; ".join(pieces))
+    if len(summary) > max_chars:
+        summary = summary[: max_chars - 3] + "..."
+    return summary
 
 
 def run_pi_turn(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_seconds: float | None) -> tuple[int, bool]:
@@ -532,47 +685,72 @@ def build_swarm_prompt(
     deadline: float,
     started_at: float,
     notes: list[dict[str, Any]],
+    artifacts: list[str] | None = None,
+    time_box_seconds: float | None = None,
 ) -> str:
     code = challenge_code(assignment)
     title = challenge_title(assignment)
     category = assignment.get("category") or assignment.get("direction") or "?"
     points = assignment.get("points", assignment.get("total_score", "?"))
     flags = f"{assignment.get('correct_flag_count', 0)}/{assignment.get('flag_count', '?')}"
-    time_budget = build_time_budget(deadline, started_at, probe=False)
+    time_budget = build_time_budget(
+        deadline,
+        started_at,
+        probe=False,
+        swarm=True,
+        time_box_seconds=time_box_seconds,
+    )
     note_lines: list[str] = []
     for note in notes:
         stamp = time.strftime("%H:%M:%S", time.localtime(note.get("ts"))) if isinstance(note.get("ts"), (int, float)) else "?"
         note_lines.append(
             f" [{stamp}] {note.get('worker') or '?'} [{note.get('challenge') or '-'}] "
-            f"{note.get('kind') or 'note'}: {str(note.get('text') or '').replace(chr(10), ' ')[:1000]}"
+            f"{note.get('kind') or 'note'}: {str(note.get('text') or '').replace(chr(10), ' ')[:1100]}"
         )
     notes_text = (
         "Recent shared notes for this challenge from earlier work:\n" + "\n".join(note_lines)
         if note_lines
         else "No shared notes exist for this challenge yet. Check `swarm-ctl board` for teammate findings."
     )
+    if artifacts:
+        shown = ", ".join(artifacts[:20])
+        suffix = " ..." if len(artifacts) > 20 else ""
+        artifact_text = (
+            f"Existing files from earlier attempts in work/{code}/: {shown}{suffix}. "
+            "Inspect and reuse them before downloading again."
+        )
+    else:
+        artifact_text = f"No files exist yet in work/{code}/."
     return (
         f"You are {worker_id} of {swarm_size} collaborating solver agents inside one Cyber Arena hosted attempt. "
         "The orchestration supervisor assigns each agent exactly one challenge at a time. Work only on the "
         "assigned challenge during this turn; do not start, close, or modify environments or files belonging "
         "to another worker's challenge.\n\n"
         f"YOUR ASSIGNED CHALLENGE: {title} ({code}) | category: {category} | points: {points} | flags: {flags}\n"
-        "The workspace is shared by the swarm. Start with `swarm-ctl context` to see teammates' current "
-        "assignments, the deadline, and recent shared notes. Use `swarm-ctl board` periodically for new "
-        "teammate findings, and `swarm-ctl note --kind finding|idea|blocker|status \"...\"` after meaningful "
-        "findings or before parking. Put files for this challenge under `work/<unique_code>/`; do not edit "
-        "another worker's challenge directory.\n\n"
-        f"{notes_text}\n\n"
-        "Use `arena-ctl files <code>` for the statement and handout inventory, `arena-ctl get '<path>' -o <file>` "
-        "to download materials, `arena-ctl start <code>` before submitting (including offline challenges), and "
-        "`arena-ctl submit <code> '<flag>'` immediately for every confirmed flag. Verify the flag format from "
-        "the statement; never invent flags. Never print, log, or write tokens, API keys, or secrets.\n\n"
+        "The workspace is shared by the swarm. Start with `swarm-ctl context` and `ls -la work/<unique_code>/` "
+        "to see teammates' assignments, the deadline, recent shared notes, and files left by earlier attempts. "
+        "Use `swarm-ctl board` periodically for new teammate findings. Put files for this challenge under "
+        "`work/<unique_code>/`; do not edit another worker's challenge directory.\n\n"
+        f"{notes_text}\n{artifact_text}\n\n"
+        "Use `arena-ctl files <code>` for the statement and handout inventory, then "
+        "`arena-ctl download <code> '<path>' -o <file>` to download materials (`<path>` is the `path` field "
+        "from the files output; `arena-ctl get '<url>' -o <file>` also works). Use `arena-ctl start <code>` "
+        "before submitting (including offline challenges), and `arena-ctl submit <code> '<flag>'` immediately "
+        "for every confirmed flag. Verify the flag format from the statement; never invent flags. Never print, "
+        "log, or write tokens, API keys, or secrets.\n\n"
+        "Keep your context compact and fast: redirect large tool output (objdump, strings, source/decompiled "
+        "dumps, logs) into files under `work/<unique_code>/` and inspect only short excerpts with grep/head/sed. "
+        "Do not dump entire binaries or huge files to stdout; prefer short scripts and concise summaries.\n\n"
+        "Immediately after reading the statement, post a status note with `swarm-ctl note --kind status "
+        "--challenge <code> \"...\"`; update a finding/status note after every major finding or blocker. The "
+        "next worker starts a fresh session: only your shared notes and files in work/<unique_code>/ survive.\n\n"
         "End this assignment when (a) the flag is accepted, or (b) you have no concrete verifiable next step "
         "within the time box. Before stopping, post a concise finding or blocker note with `swarm-ctl note`, "
         "close your challenge environment with `arena-ctl close <code>` if you started one and did not solve it, "
         "then end your turn without making more tool calls so the supervisor can assign your next challenge. "
-        "If the supervisor interrupts you at the time box, your shared notes are what survives; record findings "
-        "as you go. Do not ask for confirmation and do not switch to another challenge yourself.\n\n"
+        "If you have strong concrete progress and need more time, at least 3 minutes before the box ends post "
+        "`swarm-ctl note --kind status --challenge <code> \"EXTEND: <why and next step>\"`; the supervisor may "
+        "grant one extension. Do not ask for confirmation and do not switch to another challenge yourself.\n\n"
         f"{time_budget}"
     )
 
@@ -748,6 +926,10 @@ def run_swarm(
             "proc": None,
             "challenge": None,
             "started_mono": 0.0,
+            "deadline_mono": None,
+            "session_id": "",
+            "assigned_ts": 0.0,
+            "extended": False,
         }
 
     attempts_meta: dict[str, dict[str, Any]] = {}
@@ -794,6 +976,19 @@ def run_swarm(
         solved = bool(item and item.get("is_completed"))
         status = "solved" if solved else "parked"
         if code and not solved:
+            summary = summarize_pi_session(info.get("session_dir"), str(info.get("session_id") or ""))
+            if summary:
+                try:
+                    swarm.append_note(
+                        worker_id,
+                        code,
+                        "status",
+                        "auto-handoff: " + summary,
+                        directory=swarm_dir,
+                    )
+                    log(f"swarm: saved auto-handoff note for {worker_id} on {code}")
+                except OSError as exc:
+                    log(f"swarm: could not save auto-handoff note: {exc}")
             close_challenge(code)
         meta = attempts_meta.setdefault(code, {})
         meta["last_worker"] = worker_id
@@ -803,6 +998,9 @@ def run_swarm(
         info["proc"] = None
         info["challenge"] = None
         info["started_mono"] = 0.0
+        info["deadline_mono"] = None
+        info["session_id"] = ""
+        info["extended"] = False
         log(
             f"swarm: {worker_id} ended code={rc if rc is not None else '?'}"
             f"{' at timebox' if timed_out else ''}; {challenge_title(assignment) or '?'} ({code or '?'}) -> {status}"
@@ -822,8 +1020,25 @@ def run_swarm(
         meta["last_attempt_at"] = time.time()
         claims[code] = worker_id
         info["challenge"] = item
-        info["started_mono"] = time.monotonic()
-        notes = swarm.read_board(directory=swarm_dir, challenge=code, limit=4)
+        now_mono = time.monotonic()
+        info["started_mono"] = now_mono
+        info["deadline_mono"] = now_mono + turn_timeout if turn_timeout is not None else None
+        info["assigned_ts"] = time.time()
+        info["extended"] = False
+        session_id = f"arena-swarm-{int(info['slot']) + 1}-a{assignment_seq}"
+        info["session_id"] = session_id
+        notes = swarm.read_board(directory=swarm_dir, challenge=code, limit=6)
+        artifacts: list[str] = []
+        work_dir = workspace / "work" / code
+        try:
+            if work_dir.is_dir():
+                for path in sorted(work_dir.rglob("*")):
+                    if path.is_file():
+                        artifacts.append(str(path.relative_to(work_dir)))
+                        if len(artifacts) >= 25:
+                            break
+        except OSError:
+            artifacts = []
         prompt = build_swarm_prompt(
             worker_id,
             int(info["slot"]),
@@ -832,12 +1047,14 @@ def run_swarm(
             deadline=deadline,
             started_at=started_at,
             notes=notes,
+            artifacts=artifacts,
+            time_box_seconds=turn_timeout,
         )
         cmd = make_pi_command(
             pi,
             info["agent_dir"],
             info["session_dir"],
-            session_id=f"arena-swarm-{int(info['slot']) + 1}-a{assignment_seq}",
+            session_id=session_id,
             thinking=thinking,
             prompt=prompt,
         )
@@ -858,6 +1075,8 @@ def run_swarm(
             meta["last_attempt_at"] = time.time()
             info["challenge"] = None
             info["started_mono"] = 0.0
+            info["deadline_mono"] = None
+            info["session_id"] = ""
             persist_state()
             return False
         info["proc"] = proc
@@ -924,8 +1143,35 @@ def run_swarm(
             rc = proc.poll()
             timed_out = False
             if rc is None:
-                elapsed = time.monotonic() - float(info.get("started_mono") or 0.0)
-                if (turn_timeout is not None and elapsed >= turn_timeout) or (deadline - time.time() <= 20):
+                now_mono = time.monotonic()
+                remaining_attempt = deadline - time.time()
+                timebox_hit = remaining_attempt <= 20
+                if info.get("deadline_mono") is not None and now_mono >= float(info["deadline_mono"]):
+                    timebox_hit = True
+                if (
+                    timebox_hit
+                    and remaining_attempt > 20
+                    and info.get("deadline_mono") is not None
+                    and not info.get("extended")
+                    and extension_seconds() > 0
+                ):
+                    code = challenge_code(info.get("challenge") or {})
+                    notes = swarm.read_board(directory=swarm_dir, challenge=code, limit=50)
+                    if notes_request_extension(
+                        notes,
+                        worker_id,
+                        code,
+                        float(info.get("assigned_ts") or 0.0),
+                    ):
+                        extension = min(extension_seconds(), max(60.0, remaining_attempt - 30.0))
+                        info["extended"] = True
+                        info["deadline_mono"] = now_mono + extension
+                        log(
+                            f"swarm: granted {worker_id} {int(extension)}s extension on "
+                            f"{challenge_title(info.get('challenge') or {})} ({code})"
+                        )
+                        timebox_hit = False
+                if timebox_hit:
                     assignment = info.get("challenge") or {}
                     log(
                         f"swarm: {worker_id} timebox reached on {challenge_title(assignment)} "
